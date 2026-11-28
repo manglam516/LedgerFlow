@@ -62,6 +62,17 @@ A fixed pair makes the invariant straightforward and covers current posting type
 
 The Step 6 verification ran all 33 tests on a fresh, disposable PostgreSQL 17.12 instance. Flyway applied V1–V5. The suite exercised account provisioning and backfill, the single clearing account, paired postings and commit-time balance checks, invalid amounts and currencies, unknown accounts, rollback, history protections, reconciliation, and the existing regressions. The isolated run left no test transactions or entries. CI, reversal posting, scheduled reconciliation and repair, and production database role separation remain future work.
 
+## Implemented simulated top-ups and transfers
+`POST /api/v1/top-ups` accepts `amountPaise` and `currency`. `POST /api/v1/transfers` also requires `receiverWalletId`. Both accept positive JSON integers in the signed BIGINT range and the exact currency `INR`. The wallet funding or sending the payment is resolved from the validated JWT subject. The request cannot select the funding wallet. A top-up debits simulated clearing and credits the caller's wallet. A transfer posts between two different registered wallets.
+
+The payment service finds the wallet accounts and delegates the posting to the existing ledger service. The transaction uses PostgreSQL's conditional balance update, which checks available funds as part of the debit and avoids a separate read-then-write balance check. Balance changes, the transaction header, and its two entries commit together. A database range error rolls them back. Concurrent conflicting transfers may deadlock and roll back. Lock order and concurrency stress tests are future work.
+
+A successful request returns 201 with the immutable transaction UUID as `transactionReference`, plus type, status `COMPLETED`, amount, and currency. Only completed payments have a transaction record. Persisting pending or failed attempts would support an asynchronous workflow and require explicit state transitions and different persistence semantics. The API returns 400 for malformed inputs and self-transfers, 401 for missing or invalid authentication, 404 for an unavailable wallet, and 422 for insufficient funds or balance overflow. Internal failures use the default server error response. Repeated requests currently post independently. Idempotency, reversals, and history reads are pending.
+
+A bearer token is a credential the client sends as `Authorization: Bearer <token>`. LedgerFlow returns a JWT at login. On protected requests, Spring Security checks the signature, issuer, expiry, and role, then exposes the user UUID from the subject. Payment routing uses that UUID to find the payer’s wallet. Anyone holding a valid token can use it until expiry, so it must be kept private.
+
+Step 7 verification passed 46 tests on fresh, disposable PostgreSQL 17.12. It covered payer ownership, input and balance errors, transaction records and balanced entries, reconciliation, and rollback of a sender debit after receiver overflow. Flyway applied V1–V5. Only the clearing account remained after testing.
+
 ## Remaining schema draft (refine before implementation)
 | Table | Intended fields and constraints |
 |---|---|
@@ -74,7 +85,7 @@ Users have one wallet and wallets have one ledger account under the registration
 A check-then-insert alone is racy: two requests can both observe absence. Use database uniqueness and safe conflict handling, request fingerprints, explicit outcome/replay semantics, and atomic linkage to financial changes. PostgreSQL uniqueness violations may abort the active transaction, so plan conflict handling carefully (e.g., ON CONFLICT or separate transaction boundaries as appropriate). Lock/update wallets safely, choose consistent lock ordering to reduce deadlocks, and test rollback and concurrent requests. Exact strategy is not finalized; do not introduce Redis as the authority for deduplication.
 
 ## Draft REST API
-Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh design pending); GET/PATCH `/users/me`; GET `/wallets/me`, `/wallets/me/balance`; POST `/top-ups`, GET `/top-ups/{id}`; POST `/transfers`, GET `/transfers/{id}`, GET `/transfers`; GET `/transactions`, `/transactions/{id}`; GET `/admin/users`, `/admin/transactions`, `/admin/analytics`. Mutating payment requests use Idempotency-Key, amount in paise, currency, receiverWalletId where applicable; authenticated sender, not client-provided sender. Registration, login, and the user and wallet GET endpoints are implemented. The GET endpoints require bearer JWT authentication. The remaining API contracts are drafts. HTTP 200/201, 400, 401, 403, 404, 409, optional 422, 429, 500 as appropriate.
+Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh design pending); GET/PATCH `/users/me`; GET `/wallets/me`, `/wallets/me/balance`; POST `/top-ups`, GET `/top-ups/{id}`; POST `/transfers`, GET `/transfers/{id}`, GET `/transfers`; GET `/transactions`, `/transactions/{id}`; GET `/admin/users`, `/admin/transactions`, `/admin/analytics`. Registration, login, the user and wallet GET endpoints, and the two payment POST endpoints are implemented. Wallet and payment endpoints require bearer JWT authentication. Idempotency-Key support and the remaining API contracts are planned. HTTP 200/201, 400, 401, 403, 404, 409, optional 422, 429, 500 as appropriate.
 
 ## Technology decisions and alternatives
 | Choice | Purpose and rationale / trade-off |
@@ -100,8 +111,8 @@ Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh d
 ## Roadmap
 1. Requirements (complete initial baseline).
 2. System design (initial draft complete; refine as needed).
-3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, and the internal ledger foundation are complete. Next are top-up and transfer APIs, idempotency, and concurrency work.
-4. Advanced backend: reversals, reconciliation, outbox/events/cache if justified.
+3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, the internal ledger foundation, and top-up and transfer APIs are complete. Next are idempotency and concurrency work.
+4. Advanced backend: reversals and scheduled reconciliation. Defer Redis until measured caching or rate-limiting demand, Kafka until a concrete event-streaming need, and the transactional outbox until there is a reliability requirement for publishing committed database changes.
 5. Frontend: begin early after basic APIs, expand alongside backend.
 6. Testing: incremental throughout; final integration/concurrency/failure checks.
 7. Deployment: optional later cloud/CI work; no deployment claim until verified.

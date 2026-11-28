@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 35%, a rough planning estimate based on completed backend setup, user persistence, authentication, wallet provisioning, and the internal ledger foundation.
+Updated 28 November 2026. Estimated overall progress is 40%, a rough planning estimate that includes the completed simulated top-up and transfer APIs.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, and internal ledger posting and reconciliation are implemented. Public payment APIs, idempotency, frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and simulated top-up and transfer APIs are implemented. Idempotency, frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -61,8 +61,16 @@ Updated 28 November 2026. Estimated overall progress is 35%, a rough planning es
 - Tests covered automatic account provisioning and backfill, clearing-account uniqueness, balanced postings, commit-time rejection of unbalanced entries, zero and negative amounts, missing or invalid accounts, INR constraints, rejection of history edits and authenticated HTTP writes, reconciliation drift, and rollback when the receiver credit overflowed. All regressions passed. Post-test checks found no users, wallets, wallet accounts, transactions, or ledger entries in the disposable database. The one seeded clearing account remained until the container stopped. The development database was outside this run.
 - Public payment APIs, reversals, reconciliation scheduling and repair, idempotency, advanced concurrency handling, and CI remain pending. Ordinary SQL can bypass application account routing and projection updates, and database ownership can bypass database protections.
 
+## Step 7 — Top-ups and transfers — 28 November 2026
+- Added the `com.ledgerflow.payment` controller, transactional service, DTOs, strict paise JSON parser, and payment error mapping. Added JWT authorization for the two POST routes and wallet lookups for payment routing. The existing schema supports both operations.
+- The payer comes from the JWT subject. A top-up credits that user's wallet from clearing. A transfer requires an existing, distinct receiver wallet. Request validation requires a positive integer within BIGINT and exact INR. The response returns 201 with the committed transaction UUID and COMPLETED status. A failed request rolls back rather than creating an attempt row. Persisting pending and failed states would add value for asynchronous payment processing.
+- The service delegates writes to the ledger and keeps the guarded SQL debit. A separate Java balance precheck would be vulnerable to stale reads. A rejected debit or BIGINT overflow aborts the posting. Typed wallet errors return 422, and inputs, authentication, and missing wallets return 400, 401, and 404 as appropriate. Full idempotency, deadlock handling, and concurrency stress tests remain pending.
+- A bearer token is a credential the client sends as `Authorization: Bearer <token>`. LedgerFlow returns a JWT at login. On protected requests, Spring Security checks the signature, issuer, expiry, and role, then exposes the user UUID from the subject. Payment routing uses that UUID to find the payer’s wallet. Anyone holding a valid token can use it until expiry, so it must be kept private.
+- `./mvnw -o test` passed 46 tests on fresh, disposable PostgreSQL 17.12 with zero failures, errors, or skips. Flyway applied V1–V5. The suite ran 13 payment API cases, 17 ledger, eight auth and wallet API, four wallet database, three user repository, and one startup test. Payment coverage includes successful postings and reconciliation, spoofed payer fields, malformed or missing bearer tokens, invalid inputs and currencies, incorrect recipients, insufficient funds, and receiver overflow that rolls back the sender debit without creating entries. Post-test checks found only the seeded clearing account. The development database was outside the run.
+- Redis, Kafka, and the transactional outbox are deferred. Revisit Redis only for a measured cache or rate-limiting need. Revisit Kafka when durable event streaming has a concrete consumer and a transactional outbox when reliable publication of committed database changes is required. PostgreSQL remains the financial source of truth.
+
 ## Next milestone
-Design the public simulated top-up API around the internal posting service.
+Design and implement idempotency for payment requests. Reversals and transaction history remain pending.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

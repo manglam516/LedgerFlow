@@ -25,6 +25,14 @@ public class WalletService {
         ledgerAccounts.provisionWalletAccount(wallet.getId());
     }
 
+    public UUID walletIdForUser(UUID userId) {
+        return findWallet(userId).getId();
+    }
+
+    public boolean exists(UUID walletId) {
+        return wallets.existsById(walletId);
+    }
+
     WalletResponse getWallet(UUID userId) {
         Wallet wallet = findWallet(userId);
         return new WalletResponse(wallet.getId(), wallet.getBalancePaise(), wallet.getCurrency(),
