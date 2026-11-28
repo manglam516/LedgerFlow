@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 60%, a rough planning estimate that includes admin reporting and reconciliation.
+Updated 28 November 2026.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, full administrator reversals, and admin reporting and reconciliation are implemented. Frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, full administrator reversals, and admin reporting and reconciliation are implemented. The wallet and admin frontend is implemented and verified locally. CI and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -102,6 +102,15 @@ Updated 28 November 2026. Estimated overall progress is 60%, a rough planning es
 - The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 65 tests and zero failures, errors, or skips. Flyway applied V1–V7. The suite verified ADMIN access to all five routes, anonymous, USER, and demoted ADMIN rejection, credential exclusions, list pagination, ordering and filters, gross and net reversal analytics, exact totals above BIGINT, and reporting of balance drift and missing accounts.
 - Live HTTP checks confirmed on-demand reconciliation works with scheduling disabled. With environment overrides enabled, the schedule ran repeatedly and logged structured discrepancy details. While a transfer paused after uncommitted balance updates, the report remained consistent before and after commit. The injected drift and financial row counts were unchanged by either reconciliation path. The Maven suite left no payment fixtures and the development database was untouched.
 - No migration or dependency was needed. Frontend, automated repairs, large-data performance tuning, and scheduler coordination across instances remain pending.
+
+## Step 12 — Frontend development — 28 November 2026
+- Added `frontend/` with React and TypeScript, Vite and Tailwind configuration, a locked npm dependency tree, API and session modules, wallet and admin screens, shared UI, and a local setup guide. The application uses the existing Spring endpoints. Admin transaction details use the complete record from the admin list because the individual transaction endpoint is wallet-scoped.
+- React shares forms, tables, and dialogs across screens. Vanilla HTML, CSS, and JavaScript would reduce build tooling and require more manual rendering and state synchronization. React Router handles navigation, Context holds the small session state, Axios centralizes transport behavior, and Recharts plots counts alongside exact monetary totals. The Vite proxy keeps local API requests same-origin and the configured backend target server-side.
+- JWTs stay in memory. A reload requires signing in again. An HttpOnly cookie approach would require backend session and CSRF changes. Exact JSON and `BigInt` preserve integer paise, including aggregates beyond signed BIGINT. Payment confirmation locks duplicate submissions and stores unresolved request data and keys per tab and user, allowing retries across navigation and reload. Closing the tab loses the pending retry data.
+- Added lockfile-backed ESLint, Node tests, and Playwright checks. TypeScript 6.0.3 fits the supported typescript-eslint peer range. Verified the lockfile with `npm ci`. `npm run typecheck`, `npm run lint`, and `npm run build` passed. `npm test` passed 7 tests covering exact INR conversion and formatting, range and fractional-paise rejection, raw JSON integer serialization, large aggregate decoding, and error messages.
+- `LEDGERFLOW_E2E_BROWSER_CHANNEL=chrome npm run test:e2e` passed 6 Chromium tests against the production build, Spring Boot, and a fresh PostgreSQL 17.12 database. Coverage included desktop and 390px mobile layouts, registration validation, login and logout, role enforcement and demotion, real JWT expiry, wallet loading and network retry, duplicate confirmation, exact paise above the JavaScript safe integer limit, same-key replay after a dropped response and reload, transfer validation and insufficient funds, history filtering and pagination, admin views, reversal replay, and reconciliation with and without a discrepancy.
+- `./mvnw -o test` passed all 65 backend tests with zero failures, errors, or skips on a separate fresh PostgreSQL 17.12 database. Flyway applied V1–V7 in both databases. The development database was outside both runs.
+- Browser verification covers Chromium at desktop and mobile viewport sizes. Other browser engines, CI, and deployment remain open. Closing the tab loses pending payment retry data. Step 13 has not started.
 
 ## Next milestone
 Confirm the next milestone before starting new work.

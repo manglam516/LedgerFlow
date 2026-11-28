@@ -13,7 +13,7 @@ An idempotent digital wallet/payments ledger portfolio project for SDE-1 intervi
 
 ## Architecture
 ```text
-React + TypeScript (planned)
+React + TypeScript (Vite)
         | REST / JSON
 Spring Security -> Controller -> Service -> Repository (JPA/Hibernate)
                                  | transaction boundary
@@ -124,7 +124,14 @@ Spring Scheduling runs reconciliation when `RECONCILIATION_ENABLED=true`. It def
 Step 11 passed 65 Maven tests on fresh, disposable PostgreSQL 17.12. The suite verified API access, paging, sorting, filtering, reversal analytics, exact totals above BIGINT, and credential exclusions. Live checks confirmed on-demand reporting runs with scheduling disabled, the opt-in environment settings start repeated checks, and a payment paused after uncommitted balance changes does not cause a false discrepancy. The scheduled and on-demand checks both reported injected drift without writing balances, transactions, or entries. Scan cost on large ledgers and coordinating the schedule across multiple instances remain open.
 
 ## Remaining REST API drafts
-Refresh tokens, profile updates, and top-up and transfer-specific reads remain planned. Partial refunds, automatic repair, and the frontend remain outside the current scope.
+Refresh tokens, profile updates, and top-up and transfer-specific reads remain planned. Partial refunds and automatic repair remain outside the current scope.
+
+## Implemented frontend
+`frontend/` contains the React wallet and admin application. Vite proxies same-origin requests to Spring Boot using `LEDGERFLOW_API_TARGET`. The browser sends bearer credentials held in memory and uses the current profile for route visibility. Spring retains authorization control. Reload requires sign-in.
+
+The client converts decimal INR input to integer paise using `BigInt` and lossless JSON. Confirmed top-ups, transfers, and reversals save a request and key in tab-scoped session storage until a confirmed success or definitive rejection. A retry uses the original key and payload. A client-side submission lock complements the server's idempotency guarantee. The chart uses transaction counts while monetary totals appear in exact formatted text.
+
+The frontend uses ESLint with TypeScript and React Hooks rules, Node's test runner for money and HTTP serialization, and Playwright for browser workflows through the same proxy and real Spring APIs. The Node tests run quickly in isolation and the browser suite verifies routing, rendering, and error recovery across the full stack. Browser verification needs a separate PostgreSQL database and a short JWT lifetime to test expiry. The development database is outside the test harness.
 
 ## Technology decisions and alternatives
 | Choice | Purpose and rationale / trade-off |
@@ -141,7 +148,7 @@ Refresh tokens, profile updates, and top-up and transfer-specific reads remain p
 | Docker Compose | Reproducible isolated local PostgreSQL over native installation; persistent volume preserves data; container overhead accepted. |
 | Shared local database settings | Compose and Spring Boot use the same three environment variables. Compose reads the ignored local `.env` for substitution. Spring Boot receives explicitly exported variables or IntelliJ run configuration values. This adds a launch step and keeps passwords out of shared configuration. |
 | IntelliJ IDEA | Java/Maven navigation and debugging over extension-based VS Code setup; either works. |
-| React + TypeScript (planned) | Component UI and typed API contracts; added frontend build complexity, no frontend framework needed until core APIs. |
+| React + TypeScript | Reusable forms, tables, and dialogs with typed API contracts. Vanilla HTML, CSS, and JavaScript reduce build overhead and require more manual UI and state synchronization. |
 | Redis (conditional) | Cache/rate limiting when needed, not financial truth; avoid until justified versus PostgreSQL-only solution. |
 | Kafka + transactional outbox (conditional) | Reliable async event publication; outbox closes DB/event dual-write gap, consumers still need deduplication; extra complexity over synchronous processing. |
 | JUnit + local PostgreSQL | Spring Boot integration tests use the existing Compose database. Repository tests roll back and auth API tests remove their own fixtures. This exercises PostgreSQL constraints and requires a running local database. Mockito and Testcontainers remain planned. |
@@ -152,7 +159,7 @@ Refresh tokens, profile updates, and top-up and transfer-specific reads remain p
 2. System design (initial draft complete; refine as needed).
 3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, the internal ledger foundation, idempotent top-up and transfer APIs, wallet concurrency control, transaction history, full reversals, admin reporting, and reconciliation are complete.
 4. Advanced backend: partial refunds and operational reconciliation improvements. Defer Redis until measured caching or rate-limiting demand, Kafka until a concrete event-streaming need, and the transactional outbox until there is a reliability requirement for publishing committed database changes.
-5. Frontend: begin early after basic APIs, expand alongside backend.
+5. Frontend: wallet flows and admin operations implemented and verified locally.
 6. Testing: incremental throughout; final integration/concurrency/failure checks.
 7. Deployment: optional later cloud/CI work; no deployment claim until verified.
 8. Documentation/interview prep: ongoing, final README and decision summaries.
