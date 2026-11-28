@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 45%, a rough planning estimate that includes idempotent simulated top-ups and transfers.
+Updated 28 November 2026. Estimated overall progress is 50%, a rough planning estimate that includes wallet concurrency control.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-up and transfer APIs are implemented. Advanced concurrency, frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-up and transfer APIs with wallet concurrency control are implemented. Frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -77,8 +77,17 @@ Updated 28 November 2026. Estimated overall progress is 45%, a rough planning es
 - Live HTTP checks on the disposable instance forced concurrent same-key requests and verified one committed transaction, two ledger entries, and a single balance credit. A changed payload returned 409. A held claim returned 503 with `Retry-After: 1` and the key worked after rollback. A client disconnected before commit, then replayed the stored 201 and exact body without an extra posting. The Maven suite left no payment fixtures, and the disposable instance was removed after the HTTP checks. The development database was untouched.
 - Successful records remain indefinitely. Key retention and broader wallet contention and deadlock handling remain open.
 
+## Step 9 — Wallet concurrency control — 28 November 2026
+- Centralized balance writes in `WalletBalanceWriter.applyPosting`. Each ledger posting locks its affected wallet rows with `FOR NO KEY UPDATE` in ascending UUID order. A top-up locks one wallet and a transfer locks two. The original conditional debit checks funds after all required locks are held. Balance changes and journal writes remain atomic.
+- Payment attempts run at READ COMMITTED and acquire the idempotency key before any wallet row locks. Opposite-direction transfers take the same lock order, reducing circular waiting. Pessimistic locking waits up front and avoids stale balance decisions. Optimistic version checks could reduce waiting on lightly used wallets and would require handling more write conflicts on busy wallets.
+- Added bounded HTTP retries around the transaction boundary. The wallet phase waits up to two seconds per lock acquisition. PostgreSQL lock timeouts and deadlocks may trigger up to two more attempts with short randomized delays, each after the failed transaction has rolled back. Exhaustion returns 503 with `Retry-After: 1`. A conflicting key or a failed business rule keeps its original response.
+- The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 56 tests and zero failures, errors, or skips. Flyway applied V1–V6. Four unit cases verify retry classification, exhaustion, and errors that skip retries. The suite left no payment fixtures.
+- Three live HTTP rounds used independent transactions, start barriers, observed PostgreSQL lock waits, and bounded timeouts. Each round covered simultaneous top-ups, competing different-key debits, multiple senders crediting one wallet, reciprocal transfers, mixed top-ups and transfers, and same-key replay. Per round, ten 60-paise debits against 200 paise produced three successes and seven insufficient-funds responses.
+- A held wallet exhausted three attempts with 503 and no committed claim. Reusing its key after release succeeded. A shorter lock hold and a forced database deadlock each recovered on retry. A receiver overflow rolled back the debit while another transfer involving the same sender succeeded. Each round ended with 46 transactions, 92 entries, and 46 completed keys. Across all three rounds every wallet reconciled at its exact expected balance, no balance was negative, and every posting balanced. The disposable database was removed and the development database was untouched.
+- Sustained-load limits and production timeout tuning remain unmeasured. Key retention, transaction history, and reversals remain pending.
+
 ## Next milestone
-Wallet concurrency and deadlock handling. Key retention, reversals, and transaction history are pending.
+Step 10 is pending. Key retention, reversals, transaction history, and sustained-load measurement remain open.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

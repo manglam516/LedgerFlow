@@ -2,6 +2,7 @@ package com.ledgerflow.ledger;
 
 import com.ledgerflow.wallet.WalletBalanceWriter;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -23,7 +24,7 @@ public class LedgerService {
         this.walletBalances = walletBalances;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public UUID post(TransactionType type, UUID debitAccountId, UUID creditAccountId, long amountPaise) {
         Objects.requireNonNull(type, "Transaction type is required");
         if (amountPaise <= 0 || Objects.equals(debitAccountId, creditAccountId)) {
@@ -41,10 +42,7 @@ public class LedgerService {
         }
 
         // Wallet accounts are platform liabilities, so debits decrease the wallet balance.
-        if (debit.type() == AccountType.WALLET) {
-            walletBalances.applyDelta(debit.walletId(), -amountPaise);
-        }
-        walletBalances.applyDelta(credit.walletId(), amountPaise);
+        walletBalances.applyPosting(debit.walletId(), credit.walletId(), amountPaise);
 
         UUID transactionId = transactions.save(new Transaction(type, amountPaise)).id();
         entries.saveAll(List.of(

@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -18,7 +19,34 @@ public class WalletBalanceWriter {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void applyDelta(UUID walletId, long deltaPaise) {
+    public void applyPosting(UUID debitWalletId, UUID creditWalletId, long amountPaise) {
+        if (amountPaise <= 0) {
+            throw new IllegalArgumentException("Posting amount must be positive");
+        }
+        List<UUID> walletIds = debitWalletId == null
+                ? List.of(creditWalletId) : List.of(debitWalletId, creditWalletId);
+        jdbc.sql("SELECT set_config('lock_timeout', '2s', true)").query(String.class).single();
+        List<UUID> locked = jdbc.sql("""
+                SELECT id FROM public.wallets
+                WHERE id IN (:walletIds)
+                ORDER BY id
+                FOR NO KEY UPDATE
+                """)
+                .param("walletIds", walletIds)
+                .query(UUID.class)
+                .list();
+        if (locked.size() != walletIds.size()) {
+            throw new IllegalStateException("A posting wallet is unavailable");
+        }
+
+        // Validate the debit against the locked balance using the existing guarded update.
+        if (debitWalletId != null) {
+            applyDelta(debitWalletId, -amountPaise);
+        }
+        applyDelta(creditWalletId, amountPaise);
+    }
+
+    private void applyDelta(UUID walletId, long deltaPaise) {
         int updated;
         try {
             updated = jdbc.sql("""
