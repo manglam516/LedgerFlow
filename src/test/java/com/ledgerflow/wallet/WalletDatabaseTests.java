@@ -68,6 +68,28 @@ class WalletDatabaseTests {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM wallets", Integer.class)).isEqualTo(2);
     }
 
+    @Test
+    void backfillsWalletAccountsAndSeedsOneClearingAccount() {
+        String schema = "accounts_test_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE SCHEMA " + schema);
+        jdbc.execute("SET LOCAL search_path TO " + schema);
+        executeMigration("V1__create_users_table.sql");
+        insertUser("users");
+        insertUser("users");
+        executeMigration("V2__create_wallets_table.sql");
+
+        executeMigration("V3__create_accounts_table.sql");
+
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM wallets w JOIN accounts a ON a.wallet_id = w.id
+                WHERE a.account_type = 'WALLET' AND a.currency = 'INR'
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM accounts WHERE account_type = 'CLEARING' AND wallet_id IS NULL
+                """, Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounts", Integer.class)).isEqualTo(3);
+    }
+
     private UUID insertUser(String table) {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO " + table + " (id, name, email, password_hash) VALUES (?, ?, ?, ?)",

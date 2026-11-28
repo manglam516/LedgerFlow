@@ -1,5 +1,6 @@
 package com.ledgerflow.wallet;
 
+import com.ledgerflow.ledger.LedgerAccountService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -11,14 +12,17 @@ import java.util.UUID;
 @Service
 public class WalletService {
     private final WalletRepository wallets;
+    private final LedgerAccountService ledgerAccounts;
 
-    WalletService(WalletRepository wallets) {
+    WalletService(WalletRepository wallets, LedgerAccountService ledgerAccounts) {
         this.wallets = wallets;
+        this.ledgerAccounts = ledgerAccounts;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void provision(UUID userId) {
-        wallets.saveAndFlush(new Wallet(userId));
+        Wallet wallet = wallets.saveAndFlush(new Wallet(userId));
+        ledgerAccounts.provisionWalletAccount(wallet.getId());
     }
 
     WalletResponse getWallet(UUID userId) {

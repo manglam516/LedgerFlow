@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 30%, a rough planning estimate based on completed backend setup, user persistence, authentication, and wallet provisioning.
+Updated 28 November 2026. Estimated overall progress is 35%, a rough planning estimate based on completed backend setup, user persistence, authentication, wallet provisioning, and the internal ledger foundation.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, and wallet provisioning and reads are implemented. Payments, ledger, idempotency, frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, and internal ledger posting and reconciliation are implemented. Public payment APIs, idempotency, frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -51,8 +51,18 @@ Updated 28 November 2026. Estimated overall progress is 30%, a rough planning es
 - The API tests verified automatic zero-INR wallet provisioning, rollback of both flushed inserts on an injected provisioning failure, owner-scoped reads even when another real user's ID is supplied, and rejection of anonymous reads and balance writes. Existing authentication and user persistence tests passed.
 - The database tests assert that PostgreSQL rejects a second wallet for the same user and a negative balance update through the named constraints. A rollback-only schema runs the V1 and V2 SQL scripts with two existing users and verifies the resulting two zero-INR wallets and initial timestamps. A full fresh-instance bootstrap and CI remain unverified.
 
+## Step 6 — Double-entry ledger — 28 November 2026
+- Added Flyway V3 for ledger accounts, V4 for transaction headers, and V5 for entries and integrity triggers. V3 creates accounts for existing wallets and seeds one INR clearing account. Wallet provisioning now creates its account in the same transaction as registration. The new `com.ledgerflow.ledger` package contains the entities, enums, repositories, account provisioning, posting, and reconciliation. The wallet feature owns the internal balance writer.
+- From the platform's perspective, a wallet is a liability. Debits lower the user balance and credits raise it. Simulated top-ups debit the asset-side funding/clearing account and credit the wallet. Transfers debit the sender wallet and credit the receiver wallet. The posting transaction applies exact BIGINT paise balance adjustments, then records two entries using the same positive amount. A conditional update rejects overdrafts, and a PostgreSQL overflow rolls back the transaction.
+- A mid-flow rollback happens when an operation fails after some database changes have already been made. The database undoes those changes because they belong to the same transaction. In LedgerFlow, if the sender’s wallet is debited but the receiver’s credit fails, the sender’s debit is undone and no ledger entries are committed.
+- Row CHECK constraints enforce positive amounts, INR, enumerated values, and account shape. They cannot require matching rows in another table. The unique transaction/direction constraint permits one debit and one credit. The deferred constraint trigger checks both are present on distinct accounts and match the transaction amount at commit. Database triggers prohibit updating, deleting, or truncating headers and entries. A correction will be a new reversal referencing the original posting. Normal direct SQL bypasses application account routing and projection updates. Privileged database DDL can change the protections.
+- The fixed-pair design is simple for top-up and transfer. Split postings would require a different uniqueness rule and aggregate validation. Application-only validation is more portable but leaves direct SQL without a balance check. The PostgreSQL trigger adds integrity at the cost of database-specific migration logic. The read-only wallet reconciliation query compares stored balance with credits minus debits using an exact numeric aggregate and flags missing accounts and drift.
+- The full `./mvnw -o test` suite passed on a fresh, disposable PostgreSQL 17.12 container using temporary credentials and a temporary JWT key. Flyway applied V1–V5. The result was 33 tests with zero failures, errors, or skips: 17 ledger, eight auth and wallet API, four wallet database, three user repository, and one startup test.
+- Tests covered automatic account provisioning and backfill, clearing-account uniqueness, balanced postings, commit-time rejection of unbalanced entries, zero and negative amounts, missing or invalid accounts, INR constraints, rejection of history edits and authenticated HTTP writes, reconciliation drift, and rollback when the receiver credit overflowed. All regressions passed. Post-test checks found no users, wallets, wallet accounts, transactions, or ledger entries in the disposable database. The one seeded clearing account remained until the container stopped. The development database was outside this run.
+- Public payment APIs, reversals, reconciliation scheduling and repair, idempotency, advanced concurrency handling, and CI remain pending. Ordinary SQL can bypass application account routing and projection updates, and database ownership can bypass database protections.
+
 ## Next milestone
-Design the ledger and balance-changing operations. Top-ups, transfers, and ledger entries are pending.
+Design the public simulated top-up API around the internal posting service.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

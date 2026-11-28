@@ -62,6 +62,10 @@ class AuthApiTests {
     @AfterEach
     void removeTestUser() {
         jdbc.update("""
+                DELETE FROM public.accounts a USING public.wallets w, public.users u
+                WHERE a.wallet_id = w.id AND w.user_id = u.id AND u.email IN (?, ?)
+                """, email, otherEmail);
+        jdbc.update("""
                 DELETE FROM public.wallets WHERE user_id IN (SELECT id FROM public.users WHERE email IN (?, ?))
                 """, email, otherEmail);
         jdbc.update("DELETE FROM public.users WHERE email IN (?, ?)", email, otherEmail);
@@ -215,6 +219,10 @@ class AuthApiTests {
 
         UUID ownerId = jdbc.queryForObject("SELECT id FROM public.users WHERE email = ?", UUID.class, email);
         UUID walletId = jdbc.queryForObject("SELECT id FROM public.wallets WHERE user_id = ?", UUID.class, ownerId);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM public.accounts
+                WHERE wallet_id = ? AND account_type = 'WALLET' AND currency = 'INR'
+                """, Integer.class, walletId)).isEqualTo(1);
         String authorization = "Bearer " + login();
 
         mvc.perform(get("/api/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, authorization)
@@ -232,15 +240,23 @@ class AuthApiTests {
                 .andExpect(jsonPath("$.currency").value("INR"));
         mvc.perform(post("/api/v1/wallets/me/balance").header(HttpHeaders.AUTHORIZATION, authorization))
                 .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/ledger/entries").header(HttpHeaders.AUTHORIZATION, authorization))
+                .andExpect(status().isForbidden());
     }
 
     @Test
-    void rollsBackTheUserAndWalletWhenProvisioningFails() {
+    void rollsBackTheUserWalletAndAccountWhenProvisioningFails() {
         var attemptedUserId = new AtomicReference<UUID>();
+        var attemptedWalletId = new AtomicReference<UUID>();
         WalletService walletTarget = AopTestUtils.getUltimateTargetObject(walletService);
         doAnswer(invocation -> {
             attemptedUserId.set(invocation.getArgument(0, UUID.class));
             invocation.callRealMethod();
+            UUID walletId = jdbc.queryForObject("SELECT id FROM public.wallets WHERE user_id = ?",
+                    UUID.class, attemptedUserId.get());
+            attemptedWalletId.set(walletId);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM public.accounts WHERE wallet_id = ?",
+                    Integer.class, walletId)).isEqualTo(1);
             throw new IllegalStateException("Simulated provisioning failure");
         }).when(walletTarget).provision(any(UUID.class));
 
@@ -254,6 +270,9 @@ class AuthApiTests {
         assertThat(attemptedUserId.get()).isNotNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM public.wallets WHERE user_id = ?",
                 Integer.class, attemptedUserId.get())).isZero();
+        assertThat(attemptedWalletId.get()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.accounts WHERE wallet_id = ?",
+                Integer.class, attemptedWalletId.get())).isZero();
     }
 
     private int registerAtStart(CountDownLatch ready, CountDownLatch start) throws Exception {
