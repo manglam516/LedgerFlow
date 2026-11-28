@@ -19,12 +19,17 @@ class TransactionHistoryRepository {
     private static final String POSTING_DETAILS = """
             SELECT t.id, t.transaction_type, t.amount_paise, t.currency, t.created_at,
                    t.original_transaction_id, reversal.id AS reversal_id,
-                   debit_account.wallet_id AS debit_wallet_id, credit_account.wallet_id AS credit_wallet_id
+                   debit_account.wallet_id AS debit_wallet_id, credit_account.wallet_id AS credit_wallet_id,
+                   sender.name AS sender_name, recipient.name AS recipient_name
             FROM public.transactions t
             JOIN public.ledger_entries debit ON debit.transaction_id = t.id AND debit.direction = 'DEBIT'
             JOIN public.accounts debit_account ON debit_account.id = debit.account_id
             JOIN public.ledger_entries credit ON credit.transaction_id = t.id AND credit.direction = 'CREDIT'
             JOIN public.accounts credit_account ON credit_account.id = credit.account_id
+            LEFT JOIN public.wallets sender_wallet ON sender_wallet.id = debit_account.wallet_id
+            LEFT JOIN public.users sender ON sender.id = sender_wallet.user_id
+            LEFT JOIN public.wallets recipient_wallet ON recipient_wallet.id = credit_account.wallet_id
+            LEFT JOIN public.users recipient ON recipient.id = recipient_wallet.user_id
             LEFT JOIN public.transactions reversal ON reversal.original_transaction_id = t.id
             WHERE TRUE
             """;
@@ -43,6 +48,7 @@ class TransactionHistoryRepository {
                 row.getLong("amount_paise"), row.getString("currency"),
                 row.getObject("created_at", OffsetDateTime.class).toInstant(),
                 row.getObject("debit_wallet_id", UUID.class), row.getObject("credit_wallet_id", UUID.class),
+                row.getString("sender_name"), row.getString("recipient_name"),
                 row.getObject("original_transaction_id", UUID.class), reversalId);
     };
 

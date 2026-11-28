@@ -89,6 +89,8 @@ class PaymentApiTests {
         UUID incoming = assertCompleted(request("/api/v1/transfers", other,
                 Map.of("amountPaise", 10, "currency", "INR", "receiverWalletId", owner.walletId())), "TRANSFER", 10);
         entityManager.flush();
+        jdbc.update("UPDATE public.users SET name = 'Owner' WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)", owner.walletId());
+        jdbc.update("UPDATE public.users SET name = 'Counterparty' WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)", other.walletId());
 
         var ordered = Stream.of(topUp, transfer, incoming).map(UUID::toString)
                 .sorted(Comparator.reverseOrder()).toList();
@@ -103,7 +105,13 @@ class PaymentApiTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2));
         history(owner, "/api/v1/transactions/" + incoming).andExpect(status().isOk())
                 .andExpect(jsonPath("$.debitWalletId").value(other.walletId().toString()))
-                .andExpect(jsonPath("$.creditWalletId").value(owner.walletId().toString()));
+                .andExpect(jsonPath("$.creditWalletId").value(owner.walletId().toString()))
+                .andExpect(jsonPath("$.senderName").value("Counterparty"))
+                .andExpect(jsonPath("$.recipientName").value("Owner"))
+                .andExpect(jsonPath("$.senderEmail").doesNotExist());
+        history(owner, "/api/v1/transactions/" + topUp).andExpect(status().isOk())
+                .andExpect(jsonPath("$.senderName").doesNotExist())
+                .andExpect(jsonPath("$.recipientName").value("Owner"));
         mvc.perform(get("/api/v1/transactions").header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
                         .param("from", Instant.now().minusSeconds(3_600).toString())
                         .param("to", Instant.now().plusSeconds(3_600).toString()))
@@ -161,6 +169,14 @@ class PaymentApiTests {
                 AND original.amount_paise = compensation.amount_paise
                 WHERE original.transaction_id = ? AND compensation.transaction_id = ?
                 """, Integer.class, transfer, reversal)).isEqualTo(2);
+        jdbc.update("""
+                UPDATE public.users SET name = 'Original sender'
+                WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)
+                """, owner.walletId());
+        jdbc.update("""
+                UPDATE public.users SET name = 'Original recipient'
+                WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)
+                """, other.walletId());
         history(owner, "/api/v1/transactions").andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(4));
         history(owner, "/api/v1/transactions?status=REVERSED").andExpect(status().isOk())
@@ -168,7 +184,23 @@ class PaymentApiTests {
         history(owner, "/api/v1/transactions?type=REVERSAL&status=COMPLETED").andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(2));
         history(other, "/api/v1/transactions/" + reversal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.debitWalletId").value(other.walletId().toString()))
+                .andExpect(jsonPath("$.creditWalletId").value(owner.walletId().toString()))
+                .andExpect(jsonPath("$.senderName").value("Original recipient"))
+                .andExpect(jsonPath("$.recipientName").value("Original sender"))
                 .andExpect(jsonPath("$.originalTransactionId").value(transfer.toString()));
+        history(owner, "/api/v1/transactions/" + topUpReversal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.senderName").value("Original sender"))
+                .andExpect(jsonPath("$.creditWalletId").doesNotExist())
+                .andExpect(jsonPath("$.recipientName").doesNotExist());
+        history(admin, "/api/v1/admin/transactions?type=REVERSAL&walletId=" + other.walletId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].senderName").value("Original recipient"))
+                .andExpect(jsonPath("$.items[0].recipientName").value("Original sender"))
+                .andExpect(jsonPath("$.items[0].senderEmail").doesNotExist())
+                .andExpect(jsonPath("$.items[0].recipientEmail").doesNotExist())
+                .andExpect(jsonPath("$.items[0].passwordHash").doesNotExist());
         reverse(admin, transfer, UUID.randomUUID().toString()).andExpect(status().isConflict());
         reverse(admin, reversal, UUID.randomUUID().toString()).andExpect(status().isConflict());
     }
@@ -662,7 +694,7 @@ class PaymentApiTests {
             jdbc.update("UPDATE public.users SET role = 'ADMIN' WHERE email = ?", email);
             entityManager.clear();
         }
-        String body = mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+        String body = mvc.perform(post("/api/v1/auth/login").header("X-LedgerFlow-Session", "1").contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("email", email, "password", password))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         UUID wallet = jdbc.queryForObject("""

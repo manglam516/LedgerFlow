@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { chromium, expect, test } from '@playwright/test'
 import type { APIRequestContext, Page } from '@playwright/test'
 
 function account(name: string) {
@@ -14,7 +14,10 @@ async function register(request: APIRequestContext, user: ReturnType<typeof acco
 }
 
 async function bearer(request: APIRequestContext, user: ReturnType<typeof account>) {
-  const response = await request.post('/api/v1/auth/login', { data: { email: user.email, password: user.password } })
+  const response = await request.post('/api/v1/auth/login', {
+    headers: { 'X-LedgerFlow-Session': '1' },
+    data: { email: user.email, password: user.password },
+  })
   expect(response.status()).toBe(200)
   const { accessToken } = await response.json()
   return { Authorization: `Bearer ${accessToken}` }
@@ -35,9 +38,21 @@ async function login(page: Page, user: ReturnType<typeof account>) {
 
 function database(sql: string) {
   return execFileSync('docker', [
-    'exec', 'ledgerflow-step12-verify-db', 'psql', '-U', 'ledgerflow_qa', '-d', 'ledgerflow_browser',
+    'exec', process.env.LEDGERFLOW_E2E_DB_CONTAINER ?? 'ledgerflow-step12-verify-db', 'psql', '-U', 'ledgerflow_qa', '-d', 'ledgerflow_browser',
     '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql,
   ], { encoding: 'utf8' }).trim()
+}
+
+async function historyReadCount(request: APIRequestContext, path: string, headers: Record<string, string>, items: number) {
+  database('SELECT pg_stat_statements_reset()')
+  const response = await request.get(path, { headers })
+  expect(response.status()).toBe(200)
+  expect((await response.json()).items).toHaveLength(items)
+  return Number(database(`
+    SELECT COALESCE(sum(calls), 0) FROM pg_stat_statements
+    WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND query ~* '^select[[:space:]]' AND query NOT ILIKE '%pg_stat_statements%'
+  `))
 }
 
 async function adminAccount(request: APIRequestContext) {
@@ -94,10 +109,11 @@ test('registers, rejects bad credentials, and protects user and admin routes on 
   await expect(page).toHaveURL(/\/login$/)
   await page.goBack()
   await expect(page).toHaveURL(/\/login$/)
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['ledgerflow:session-change'])
+  expect(await page.evaluate(() => sessionStorage.length)).toBe(0)
 })
 
-test('expires the session and Spring rejects the expired bearer', async ({ page, request }) => {
+test('renews an expired access token, replaying the exact payment once', async ({ page, request }) => {
   const user = account('Expiry QA')
   await register(request, user)
   await page.goto('/login')
@@ -105,10 +121,145 @@ test('expires the session and Spring rejects the expired bearer', async ({ page,
   await login(page, user)
   const token = await (await response).json()
   expect(token.expiresIn).toBe(20)
-  await expect(page).toHaveURL(/\/login$/, { timeout: 24_000 })
-  const expired = await request.get('/api/v1/wallets/me', { headers: { Authorization: `Bearer ${token.accessToken}` } })
-  expect(expired.status()).toBe(401)
+  const refreshes: number[] = []
+  page.on('response', reply => {
+    if (reply.url().endsWith('/auth/refresh')) refreshes.push(reply.status())
+  })
+  await page.getByRole('link', { name: 'Add funds' }).first().click()
+  await page.getByLabel('Amount in INR').fill('90071992547409.93')
+  await page.getByRole('button', { name: 'Review payment' }).click()
+  await expect.poll(async () => {
+    const expired = await request.get('/api/v1/wallets/me', { headers: { Authorization: `Bearer ${token.accessToken}` } })
+    return expired.status()
+  }, { timeout: 24_000, intervals: [1000] }).toBe(401)
+
+  const payments: { status: number; key: string | undefined; body: string | null }[] = []
+  page.on('response', reply => {
+    if (reply.url().endsWith('/top-ups')) {
+      const sent = reply.request()
+      payments.push({ status: reply.status(), key: sent.headers()['idempotency-key'], body: sent.postData() })
+    }
+  })
+  await page.getByRole('dialog').getByRole('button', { name: 'Add funds' }).click()
+  await expect(page.getByText('Payment completed')).toBeVisible()
+  expect(refreshes).toEqual([200])
+  expect(payments).toHaveLength(2)
+  expect(payments[0].key).toMatch(/^[0-9a-f-]{36}$/)
+  expect(payments[0].body).toBe('{"amountPaise":9007199254740993,"currency":"INR"}')
+  expect(payments).toEqual([{ ...payments[0], status: 401 }, { ...payments[0], status: 201 }])
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  await expect(page.getByText('₹9,00,71,99,25,47,409.93', { exact: true })).toBeVisible()
+  expect(database(`
+    SELECT w.balance_paise, count(e.id), count(DISTINCT e.transaction_id),
+           count(e.id) FILTER (WHERE e.direction = 'DEBIT' AND a.wallet_id IS NULL AND e.amount_paise = 9007199254740993),
+           count(e.id) FILTER (WHERE e.direction = 'CREDIT' AND a.wallet_id = w.id AND e.amount_paise = w.balance_paise),
+           (SELECT count(*) FROM idempotency_records WHERE user_id = u.id)
+      FROM users u JOIN wallets w ON w.user_id = u.id
+      JOIN idempotency_records i ON i.user_id = u.id
+      JOIN ledger_entries e ON e.transaction_id = i.transaction_id
+      JOIN accounts a ON a.id = e.account_id
+     WHERE u.email = '${user.email}' AND i.idempotency_key = '${payments[0].key}'
+     GROUP BY w.id, u.id
+  `)).toBe('9007199254740993|2|1|1|1|1')
+})
+
+test('coordinates simultaneous reloads across tabs and signs out both tabs', async ({ page, context, request }) => {
+  const user = account('Cross-tab QA')
+  await register(request, user)
+  await page.goto('/login')
   await login(page, user)
+  const second = await context.newPage()
+  await Promise.all([page.reload(), second.goto('/')])
+  for (const tab of [page, second]) {
+    await expect(tab.getByRole('heading', { name: 'Wallet overview' })).toBeVisible()
+    await expect(tab.getByText('₹0.00', { exact: true })).toBeVisible()
+    expect(await tab.evaluate(() => document.cookie)).not.toContain('ledgerflow-refresh')
+  }
+  const refreshCookie = (await context.cookies()).find(cookie => cookie.name.endsWith('ledgerflow-refresh'))
+  expect(!!refreshCookie && refreshCookie.httpOnly && refreshCookie.sameSite === 'Strict').toBe(true)
+  expect(refreshCookie?.secure).toBe(process.env.LEDGERFLOW_E2E_COOKIE_SECURE === 'true')
+  expect(refreshCookie?.path).toBe('/api/v1/auth')
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(second).toHaveURL(/\/login$/)
+  expect((await context.cookies()).some(cookie => cookie.name.endsWith('ledgerflow-refresh'))).toBe(false)
+  await second.reload()
+  await expect(second.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+})
+
+test('keeps the protected URL when restoration is delayed or temporarily unavailable', async ({ page, request }) => {
+  const user = account('Restore QA')
+  await register(request, user)
+  await page.goto('/login')
+  await login(page, user)
+  let release!: () => void
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/auth/refresh', async route => {
+    await barrier
+    await route.abort('failed')
+  }, { times: 1 })
+  await page.goto('/transactions')
+  try {
+    await expect(page.getByText('Restoring your session…')).toBeVisible()
+    await expect(page).toHaveURL(/\/transactions$/)
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('alert')).toContainText('Could not restore your session')
+  await expect(page).toHaveURL(/\/transactions$/)
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Transaction history' })).toBeVisible()
+})
+
+test('stops after one refresh and replay when the API keeps rejecting authorization', async ({ page, request }) => {
+  const user = account('Retry guard QA')
+  await register(request, user)
+  await page.goto('/login')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  let attempts = 0
+  const refreshes: number[] = []
+  page.on('response', reply => {
+    if (reply.url().endsWith('/auth/refresh')) refreshes.push(reply.status())
+  })
+  await page.route('**/api/v1/wallets/me', async route => {
+    const reply = await route.fetch({ headers: { ...route.request().headers(), authorization: 'Bearer invalid' } })
+    expect(reply.status()).toBe(401)
+    attempts++
+    await route.fulfill({ response: reply })
+  })
+  await login(page, user)
+  await expect(page.getByRole('alert')).toBeVisible()
+  expect(attempts).toBe(2)
+  expect(refreshes).toEqual([200])
+  await page.unroute('**/api/v1/wallets/me')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('₹0.00', { exact: true })).toBeVisible()
+})
+
+test('keeps normal-profile and incognito sessions independent', async ({ page, request, baseURL }, testInfo) => {
+  const normalUser = account('Normal profile QA')
+  const privateUser = account('Incognito QA')
+  await register(request, normalUser)
+  await register(request, privateUser)
+  const normal = await chromium.launchPersistentContext(testInfo.outputPath('normal-profile'), {
+    baseURL, channel: process.env.LEDGERFLOW_E2E_BROWSER_CHANNEL,
+  })
+  try {
+    const normalTab = normal.pages()[0] ?? await normal.newPage()
+    await Promise.all([normalTab.goto('/login'), page.goto('/login')])
+    await Promise.all([login(normalTab, normalUser), login(page, privateUser)])
+    await Promise.all([normalTab.reload(), page.reload()])
+    await expect(normalTab.getByText(`Welcome, ${normalUser.name}.`)).toBeVisible()
+    await expect(page.getByText(`Welcome, ${privateUser.name}.`)).toBeVisible()
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    await normalTab.reload()
+    await expect(normalTab.getByText(`Welcome, ${normalUser.name}.`)).toBeVisible()
+    await normalTab.getByRole('button', { name: 'Sign out' }).click()
+    await expect(normalTab).toHaveURL(/\/login$/)
+  } finally {
+    await normal.close()
+  }
 })
 
 test('shows a loading state and recovers a wallet read after an interrupted request', async ({ page, request }) => {
@@ -168,7 +319,9 @@ test('blocks duplicate confirmation and replays an exact top-up after a dropped 
   expect(requests[0].key).toMatch(/^[0-9a-f-]{36}$/)
   expect(requests[0].body).toBe('{"amountPaise":9007199254740993,"currency":"INR"}')
   await page.reload()
-  await login(page, user)
+  await expect(page).toHaveURL(/\/top-up$/)
+  await expect(page.getByRole('button', { name: 'Review retry' })).toBeVisible()
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
   await expect(page.getByText('₹9,00,71,99,25,47,409.93', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Add funds' }).first().click()
   await expect(page.getByLabel('Amount in INR')).toHaveAttribute('readonly', '')
@@ -194,6 +347,8 @@ test('validates a transfer, surfaces insufficient funds, and filters and paginat
   const recipientHeaders = await bearer(request, recipient)
   const destination = await wallet(request, recipientHeaders)
   for (let index = 0; index < 20; index++) await addFunds(request, payerHeaders, 100)
+  expect(await historyReadCount(request, '/api/v1/transactions?size=1', payerHeaders, 1)).toBe(2)
+  expect(await historyReadCount(request, '/api/v1/transactions?size=20', payerHeaders, 20)).toBe(2)
   await page.goto('/login')
   await login(page, payer)
   await page.getByRole('link', { name: 'Transfer', exact: true }).first().click()
@@ -222,6 +377,8 @@ test('validates a transfer, surfaces insufficient funds, and filters and paginat
   await expect(page.getByRole('row')).toHaveCount(2)
   await page.getByRole('row').filter({ hasText: '₹3.17' }).getByRole('link', { name: 'Transfer' }).click()
   await expect(page.getByText(destination.id, { exact: true })).toBeVisible()
+  await expect(page.getByText(recipient.name, { exact: true })).toBeVisible()
+  await expect(page.locator('dd').getByText(payer.name, { exact: true })).toBeVisible()
 })
 
 test('loads every admin view, retries a committed reversal, and reconciles the ledger', async ({ page, request }) => {
@@ -231,6 +388,10 @@ test('loads every admin view, retries a committed reversal, and reconciles the l
   const headers = await bearer(request, payer)
   const target = await wallet(request, headers)
   const original = await addFunds(request, headers, 150)
+  const adminHeaders = await bearer(request, admin)
+  await addFunds(request, adminHeaders, 1)
+  expect(await historyReadCount(request, '/api/v1/admin/transactions?size=1', adminHeaders, 1)).toBe(2)
+  expect(await historyReadCount(request, '/api/v1/admin/transactions?size=2', adminHeaders, 2)).toBe(2)
   await page.goto('/login')
   await login(page, admin)
   await page.getByRole('link', { name: 'Analytics' }).click()
@@ -251,6 +412,8 @@ test('loads every admin view, retries a committed reversal, and reconciles the l
   await page.getByRole('button', { name: 'Apply filters' }).click()
   await page.getByRole('button', { name: 'Top-up', exact: true }).click()
   await expect(page.getByText(original.transactionReference, { exact: true })).toBeVisible()
+  await expect(page.getByText('System clearing', { exact: true })).toBeVisible()
+  await expect(page.getByText(payer.name, { exact: true })).toBeVisible()
   const keys: string[] = []
   page.on('request', req => {
     if (req.url().endsWith('/reverse')) keys.push(req.headers()['idempotency-key'])
@@ -269,6 +432,9 @@ test('loads every admin view, retries a committed reversal, and reconciles the l
   expect((await wallet(request, headers)).balancePaise).toBe(0)
   await expect(page.getByRole('row').filter({ hasText: 'Top-up' })).toContainText('Reversed')
   await expect(page.getByRole('row').filter({ hasText: 'Reversal' })).toHaveCount(1)
+  await page.getByRole('button', { name: 'Reversal', exact: true }).click()
+  await expect(page.locator('dl').getByText(payer.name, { exact: true })).toBeVisible()
+  await expect(page.locator('dl').getByText('System clearing')).toBeVisible()
   await page.getByRole('link', { name: 'Reconciliation' }).click()
   await expect(page.getByText('All checked wallets reconcile.')).toBeVisible()
   const loaded = page.waitForResponse(res => res.url().includes('/api/v1/admin/reconciliation') && res.ok())

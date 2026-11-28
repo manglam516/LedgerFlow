@@ -10,6 +10,7 @@ export type Transaction = {
   id: string; type: TransactionType; status: 'COMPLETED' | 'REVERSED'
   amountPaise: bigint; currency: string; createdAt: string
   debitWalletId: string | null; creditWalletId: string | null
+  senderName: string | null; recipientName: string | null
   originalTransactionId: string | null; reversalTransactionId: string | null
 }
 export type Page<T> = { items: T[]; page: number; size: number; hasNext: boolean }
@@ -41,7 +42,8 @@ export const api = axios.create({
   allowAbsoluteUrls: false,
   timeout: 20_000,
   headers: { 'Content-Type': 'application/json' },
-  transformRequest: [(data: unknown) => stringify(data)],
+  // Axios gives a replay its already serialized body.
+  transformRequest: [(data: unknown) => typeof data === 'string' ? data : stringify(data)],
   transformResponse: [(data, headers) => decode(data, headers.get('content-type'))],
 })
 

@@ -12,7 +12,7 @@ Read AGENTS.md, docs/PROJECT_CONTEXT.md and docs/PROGRESS.md. Inspect the existi
 
 ## 2. Start the development environment
 
-Open Docker Desktop and run these commands from the LedgerFlow project root in the IntelliJ terminal. Ensure the local `.env` file contains the database credentials and JWT_SECRET. Generate a signing key with `openssl rand -base64 32` and save it as JWT_SECRET in that ignored file. JWT_TTL is optional and defaults to PT15M.
+Open Docker Desktop and run these commands from the LedgerFlow project root in the IntelliJ terminal. Ensure the ignored local `.env` contains the database credentials and `JWT_SECRET`. Generate a signing key with `openssl rand -base64 32`. For local HTTP, set `REFRESH_COOKIE_SECURE=false` and set `LEDGERFLOW_BROWSER_ORIGIN` to the exact URL you open, such as `http://localhost:5173`. `JWT_TTL` defaults to `PT15M` and `REFRESH_TTL` defaults to `P7D`.
 
 ```bash
 docker compose up -d

@@ -34,7 +34,7 @@ import java.util.UUID;
 @Configuration(proxyBeanMethods = false)
 class SecurityConfig {
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, SessionCookiePolicy cookies) {
         var authorities = new JwtGrantedAuthoritiesConverter();
         authorities.setAuthoritiesClaimName(JwtService.ROLE_CLAIM);
         authorities.setAuthorityPrefix("ROLE_");
@@ -42,12 +42,14 @@ class SecurityConfig {
         authentication.setJwtGrantedAuthoritiesConverter(authorities);
 
         return http
-                // The API accepts bearer tokens in the Authorization header only.
+                // Cookie-authenticated session routes enforce the custom header and configured Origin.
+                .cors(cors -> cors.configurationSource(cookies.cors()))
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(access -> access
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login",
+                                "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/top-ups", "/api/v1/transfers")
                         .hasAnyRole("USER", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/transactions/{id}/reverse").hasRole("ADMIN")

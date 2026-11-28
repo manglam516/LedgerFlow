@@ -20,14 +20,14 @@ class AuthService {
     private final UserRepository users;
     private final WalletService wallets;
     private final PasswordEncoder passwords;
-    private final JwtService tokens;
+    private final RefreshSessionService sessions;
     private final String dummyHash;
 
-    AuthService(UserRepository users, WalletService wallets, PasswordEncoder passwords, JwtService tokens) {
+    AuthService(UserRepository users, WalletService wallets, PasswordEncoder passwords, RefreshSessionService sessions) {
         this.users = users;
         this.wallets = wallets;
         this.passwords = passwords;
-        this.tokens = tokens;
+        this.sessions = sessions;
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
 
@@ -53,14 +53,14 @@ class AuthService {
         return UserResponse.from(user);
     }
 
-    TokenResponse login(LoginRequest request) {
+    RefreshSessionService.Issued login(LoginRequest request, String previous) {
         validatePassword(request.password());
         User user = users.findByEmail(request.email()).orElse(null);
         String hash = user == null ? dummyHash : user.getPasswordHash();
         if (!passwords.matches(request.password(), hash) || user == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email or password");
         }
-        return tokens.issue(user);
+        return sessions.open(user, previous);
     }
 
     private static void validatePassword(String password) {

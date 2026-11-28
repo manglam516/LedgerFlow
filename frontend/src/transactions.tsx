@@ -37,6 +37,9 @@ export function TransactionTable({ items, onSelect, walletId }: {
 }
 
 function Details({ transaction, walletLinks = false }: { transaction: Transaction; walletLinks?: boolean }) {
+  function participant(name: string | null, walletId: string | null) {
+    return walletId ? <><strong>{name ?? 'Wallet owner'}</strong><span className="mono block">{walletId}</span></> : 'System clearing'
+  }
   function reference(id: string | null) {
     if (!id) return '—'
     return walletLinks ? <Link to={`/transactions/${id}`} className="mono">{id}</Link> : <span className="mono">{id}</span>
@@ -46,8 +49,8 @@ function Details({ transaction, walletLinks = false }: { transaction: Transactio
     ['Status', <Status status={transaction.status} />],
     ['Posted', dateTime(transaction.createdAt)],
     ['Transaction ID', <span className="mono">{transaction.id}</span>],
-    ['Debited wallet', <span className="mono">{transaction.debitWalletId ?? 'System clearing'}</span>],
-    ['Credited wallet', <span className="mono">{transaction.creditWalletId ?? 'System clearing'}</span>],
+    ['Sender (debited)', participant(transaction.senderName, transaction.debitWalletId)],
+    ['Recipient (credited)', participant(transaction.recipientName, transaction.creditWalletId)],
     ['Original transaction', reference(transaction.originalTransactionId)],
     ['Reversal transaction', reference(transaction.reversalTransactionId)],
   ]

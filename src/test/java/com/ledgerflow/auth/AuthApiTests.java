@@ -1,6 +1,7 @@
 package com.ledgerflow.auth;
 
 import com.ledgerflow.wallet.WalletService;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,8 +20,11 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +40,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -138,14 +144,14 @@ class AuthApiTests {
         mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content(registration("short")))
                 .andExpect(status().isBadRequest());
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/v1/auth/login").header("X-LedgerFlow-Session", "1").contentType(MediaType.APPLICATION_JSON)
                         .content(loginBody(PASSWORD)))
                 .andExpect(status().isUnauthorized());
 
         mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content(registration(PASSWORD)))
                 .andExpect(status().isCreated());
-        mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/v1/auth/login").header("X-LedgerFlow-Session", "1").contentType(MediaType.APPLICATION_JSON)
                         .content(loginBody("different-password")))
                 .andExpect(status().isUnauthorized());
     }
@@ -275,6 +281,115 @@ class AuthApiTests {
                 Integer.class, attemptedWalletId.get())).isZero();
     }
 
+    @Test
+    void rotatesHashedCredentialsAndRevokesTheFamilyOnReuse() throws Exception {
+        var login = loginWithRefreshCookie();
+        var original = refreshCookie(login);
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(original.getValue().getBytes(StandardCharsets.US_ASCII));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.refresh_session_tokens WHERE token_hash = ?",
+                Integer.class, hash)).isEqualTo(1);
+        assertThat(login.getContentAsString().contains(original.getValue())).isFalse();
+
+        var rotated = refreshCookie(refresh(original).andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.email").value(email)).andReturn().getResponse());
+        assertThat(rotated.getValue().equals(original.getValue())).isFalse();
+        refresh(original).andExpect(status().isUnauthorized());
+        refresh(rotated).andExpect(status().isUnauthorized());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM public.refresh_session_families f JOIN public.users u ON u.id = f.user_id
+                WHERE u.email = ? AND f.revoked_at IS NOT NULL
+                """, Integer.class, email)).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentRefreshReuseRevokesTheWinningSuccessor() throws Exception {
+        var original = refreshCookie(loginWithRefreshCookie());
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> { start.await(); return refresh(original).andReturn().getResponse(); });
+            var second = executor.submit(() -> { start.await(); return refresh(original).andReturn().getResponse(); });
+            start.countDown();
+            var a = first.get(5, TimeUnit.SECONDS);
+            var b = second.get(5, TimeUnit.SECONDS);
+            assertThat(java.util.List.of(a.getStatus(), b.getStatus())).containsExactlyInAnyOrder(200, 401);
+            refresh(refreshCookie(a.getStatus() == 200 ? a : b)).andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Test
+    void logoutClearsCookieAndRevokesRefreshWhileAccessRemainsStateless() throws Exception {
+        var login = loginWithRefreshCookie();
+        var original = refreshCookie(login);
+        var current = refreshCookie(refresh(original).andExpect(status().isOk()).andReturn().getResponse());
+        mvc.perform(post("/api/v1/auth/logout").header("X-LedgerFlow-Session", "1").cookie(current))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, org.hamcrest.Matchers.containsString("Max-Age=0")));
+        refresh(current).andExpect(status().isUnauthorized());
+        var access = json.readTree(login.getContentAsString()).get("accessToken").asText();
+        mvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void rejectsExpiredRefreshFamilies() throws Exception {
+        var cookie = refreshCookie(loginWithRefreshCookie());
+        jdbc.update("""
+                UPDATE public.refresh_session_families SET created_at = now() - interval '2 days',
+                    expires_at = now() - interval '1 day'
+                WHERE user_id = (SELECT id FROM public.users WHERE email = ?)
+                """, email);
+        refresh(cookie).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void rejectsMissingMalformedAndUnknownRefreshCredentials() throws Exception {
+        mvc.perform(post("/api/v1/auth/refresh").header("X-LedgerFlow-Session", "1"))
+                .andExpect(status().isUnauthorized());
+        refresh(new Cookie("__Secure-ledgerflow-refresh", "malformed")).andExpect(status().isUnauthorized());
+        refresh(new Cookie("__Secure-ledgerflow-refresh", "A".repeat(43)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, org.hamcrest.Matchers.containsString("Max-Age=0")));
+    }
+
+    @Test
+    void restrictsBrowserOriginsAndRequiresTheSessionHeader() throws Exception {
+        var cookie = refreshCookie(loginWithRefreshCookie());
+        mvc.perform(post("/api/v1/auth/refresh").cookie(cookie)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/auth/logout").cookie(cookie).header("X-LedgerFlow-Session", "1")
+                        .header(HttpHeaders.ORIGIN, "https://untrusted.example"))
+                .andExpect(status().isForbidden());
+        mvc.perform(options("/api/v1/auth/refresh").header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "X-LedgerFlow-Session"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"))
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"));
+        refresh(cookie).andExpect(status().isOk());
+    }
+
+    private MockHttpServletResponse loginWithRefreshCookie() throws Exception {
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON).content(registration(PASSWORD)))
+                .andExpect(status().isCreated());
+        return mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .header("X-LedgerFlow-Session", "1").content(loginBody(PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                .andReturn().getResponse();
+    }
+
+    private static Cookie refreshCookie(MockHttpServletResponse response) {
+        var cookie = response.getCookie("__Secure-ledgerflow-refresh");
+        assertThat(cookie != null && cookie.isHttpOnly() && cookie.getSecure()).isTrue();
+        assertThat(cookie.getPath()).isEqualTo("/api/v1/auth");
+        assertThat(cookie.getAttribute("SameSite")).isEqualTo("Strict");
+        return cookie;
+    }
+
+    private org.springframework.test.web.servlet.ResultActions refresh(Cookie cookie) throws Exception {
+        return mvc.perform(post("/api/v1/auth/refresh").header("X-LedgerFlow-Session", "1").cookie(cookie));
+    }
+
     private int registerAtStart(CountDownLatch ready, CountDownLatch start) throws Exception {
         ready.countDown();
         if (!start.await(5, TimeUnit.SECONDS)) {
@@ -286,7 +401,7 @@ class AuthApiTests {
     }
 
     private String login() throws Exception {
-        var response = mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+        var response = mvc.perform(post("/api/v1/auth/login").header("X-LedgerFlow-Session", "1").contentType(MediaType.APPLICATION_JSON)
                         .content(loginBody(PASSWORD)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))

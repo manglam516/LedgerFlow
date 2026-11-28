@@ -85,6 +85,21 @@ function AuthForm({ register = false }: { register?: boolean }) {
 
 function Layout() {
   const { user, logout } = useAuth()
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState('')
+
+  async function signOut() {
+    setSigningOut(true)
+    setSignOutError('')
+    try {
+      await logout()
+    } catch {
+      setSignOutError('Sign-out could not be confirmed. Please try again.')
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
   if (!user) return <Navigate to="/login" replace />
   return <div className="workspace">
     <aside className="sidebar">
@@ -107,9 +122,10 @@ function Layout() {
     <div className="workspace-content">
       <header className="topbar">
         <span className="demo-tag">Simulated funds</span>
-        <div className="account"><span className="account-name">{user.name}</span><button onClick={logout}>Sign out</button></div>
+        <div className="account"><span className="account-name">{user.name}</span><button disabled={signingOut} onClick={signOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
       </header>
       <main className="main-content">
+        {signOutError && <p role="alert" className="error">{signOutError}</p>}
         <Suspense fallback={<div className="panel loading" role="status">Loading…</div>}><Outlet /></Suspense>
       </main>
     </div>
@@ -150,8 +166,20 @@ function Dashboard() {
   </>
 }
 
-function App() {
-  return <BrowserRouter><AuthProvider><Routes>
+function SessionRoutes() {
+  const { status, restore } = useAuth()
+  if (status === 'restoring') return <main className="main-content">
+    <div className="panel loading" role="status">Restoring your session…</div>
+  </main>
+  if (status === 'unavailable') return <main className="main-content">
+    <div className="panel form-panel">
+      <p role="alert" className="error">{navigator.locks
+        ? 'Could not restore your session. Check your connection and try again.'
+        : 'Session restoration requires a browser with Web Locks on HTTPS or localhost.'}</p>
+      <div><button onClick={restore}>Try again</button></div>
+    </div>
+  </main>
+  return <Routes>
     <Route path="/login" element={<AuthForm key="login" />} />
     <Route path="/register" element={<AuthForm key="register" register />} />
     <Route element={<Layout />}>
@@ -169,7 +197,11 @@ function App() {
       </Route>
       <Route path="*" element={<><Heading title="Page not found" /><Link to="/">Wallet overview</Link></>} />
     </Route>
-  </Routes></AuthProvider></BrowserRouter>
+  </Routes>
+}
+
+function App() {
+  return <BrowserRouter><AuthProvider><SessionRoutes /></AuthProvider></BrowserRouter>
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
