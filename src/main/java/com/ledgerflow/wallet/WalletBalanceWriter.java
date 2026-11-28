@@ -23,9 +23,8 @@ public class WalletBalanceWriter {
         if (amountPaise <= 0) {
             throw new IllegalArgumentException("Posting amount must be positive");
         }
-        List<UUID> walletIds = debitWalletId == null
-                ? List.of(creditWalletId) : List.of(debitWalletId, creditWalletId);
-        jdbc.sql("SELECT set_config('lock_timeout', '2s', true)").query(String.class).single();
+        List<UUID> walletIds = debitWalletId == null ? List.of(creditWalletId)
+                : creditWalletId == null ? List.of(debitWalletId) : List.of(debitWalletId, creditWalletId);
         List<UUID> locked = jdbc.sql("""
                 SELECT id FROM public.wallets
                 WHERE id IN (:walletIds)
@@ -43,7 +42,9 @@ public class WalletBalanceWriter {
         if (debitWalletId != null) {
             applyDelta(debitWalletId, -amountPaise);
         }
-        applyDelta(creditWalletId, amountPaise);
+        if (creditWalletId != null) {
+            applyDelta(creditWalletId, amountPaise);
+        }
     }
 
     private void applyDelta(UUID walletId, long deltaPaise) {

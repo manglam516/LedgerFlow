@@ -50,7 +50,9 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/top-ups", "/api/v1/transfers")
                         .hasAnyRole("USER", "ADMIN")
-                        .requestMatchers(HttpMethod.GET, "/api/v1/users/me",
+                        .requestMatchers(HttpMethod.POST, "/api/v1/transactions/{id}/reverse").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/transactions", "/api/v1/transactions/{id}",
+                                "/api/v1/users/me",
                                 "/api/v1/wallets/me", "/api/v1/wallets/me/balance").hasAnyRole("USER", "ADMIN")
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().denyAll())

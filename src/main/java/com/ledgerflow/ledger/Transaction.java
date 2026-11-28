@@ -35,12 +35,29 @@ class Transaction {
     @Column(updatable = false, name = "created_at", nullable = false, columnDefinition = "timestamptz")
     private Instant createdAt;
 
+    @Column(updatable = false, name = "original_transaction_id")
+    private UUID originalTransactionId;
+
     protected Transaction() {
     }
 
     Transaction(TransactionType type, long amountPaise) {
         this.type = type;
         this.amountPaise = amountPaise;
+    }
+
+    static Transaction reversalOf(Transaction original) {
+        var reversal = new Transaction(TransactionType.REVERSAL, original.amountPaise);
+        reversal.originalTransactionId = original.id;
+        return reversal;
+    }
+
+    TransactionType type() {
+        return type;
+    }
+
+    long amountPaise() {
+        return amountPaise;
     }
 
     UUID id() {

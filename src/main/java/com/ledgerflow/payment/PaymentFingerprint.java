@@ -14,7 +14,14 @@ final class PaymentFingerprint {
 
     static String of(TransactionType type, long amountPaise, String currency, UUID receiverWalletId) {
         String receiver = receiverWalletId == null ? "" : receiverWalletId.toString();
-        String canonical = "payment:v1\n" + type.name() + "\n" + amountPaise + "\n" + currency + "\n" + receiver;
+        return hash("payment:v1\n" + type.name() + "\n" + amountPaise + "\n" + currency + "\n" + receiver);
+    }
+
+    static String reversal(UUID originalTransactionId) {
+        return hash("payment:v1\nREVERSAL\n" + originalTransactionId);
+    }
+
+    private static String hash(String canonical) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(StandardCharsets.UTF_8)));

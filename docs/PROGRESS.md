@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 50%, a rough planning estimate that includes wallet concurrency control.
+Updated 28 November 2026. Estimated overall progress is 55%, a rough planning estimate that includes transaction history and full reversals.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-up and transfer APIs with wallet concurrency control are implemented. Frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, and full administrator reversals are implemented. Frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -86,8 +86,16 @@ Updated 28 November 2026. Estimated overall progress is 50%, a rough planning es
 - A held wallet exhausted three attempts with 503 and no committed claim. Reusing its key after release succeeded. A shorter lock hold and a forced database deadlock each recovered on retry. A receiver overflow rolled back the debit while another transfer involving the same sender succeeded. Each round ended with 46 transactions, 92 entries, and 46 completed keys. Across all three rounds every wallet reconciled at its exact expected balance, no balance was negative, and every posting balanced. The disposable database was removed and the development database was untouched.
 - Sustained-load limits and production timeout tuning remain unmeasured. Key retention, transaction history, and reversals remain pending.
 
+## Step 10 — Transaction history and reversals — 28 November 2026
+- Added wallet-scoped history and detail endpoints. Pagination sorts by posting timestamp and UUID, uses zero-based offsets, and returns `hasNext`. Filters apply to type, derived status, and an inclusive-from/exclusive-to date interval. The ledger-account and timestamp indexes follow membership and ordering patterns. Offset pages can shift as new rows appear. Cursor pagination remains an option for larger histories.
+- V7 extends the immutable transaction header with a unique original reference. The reversal route requires an ADMIN token and checks the current database role. It reuses the existing idempotency and retry path and acquires the original's unique reversal slot before UUID-ordered wallet locks. The same key replays the original 201. A different key conflicts if the posting already has a reversal.
+- Reversals use the full original amount and swap the original debit and credit. The original stays immutable and its history status becomes REVERSED through the link. PostgreSQL checks the mirrored accounts and amount before commit. The conditional debit rejects insufficient balances and rolls back the reversal claim. The response, journal, and wallet balances remain atomic. Derived status avoids an update to original history and introduces a join in the read path.
+- The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 61 tests and zero failures, errors, or skips. Flyway applied V1–V7 and the suite left no payment fixtures. Tests covered incoming and outgoing transfers, top-ups and reversals in history, deterministic pagination and filters, access restrictions, full compensation, exact original ledger-row preservation, replay, insufficient funds, and the database check for invalid compensation.
+- Separate live HTTP checks upgraded populated V6 data, preserved exact idempotency replay, and forced a distinct-key reversal race with one 201 and one 409. A reversal and top-up on the same wallet both committed. A transfer reversal that overflowed the credit wallet rolled back while a concurrent top-up succeeded. The failed claim left no committed reversal or response, its key succeeded after the balance changed, and the original entries stayed intact. The live run ended with 11 transactions, 22 entries, and 11 completed keys. Wallet balances reconciled and the development database was untouched.
+- Partial refunds, admin dashboards, scheduled reconciliation, key retention, and sustained-load measurement are pending.
+
 ## Next milestone
-Step 10 is pending. Key retention, reversals, transaction history, and sustained-load measurement remain open.
+Confirm the next milestone before starting new work.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

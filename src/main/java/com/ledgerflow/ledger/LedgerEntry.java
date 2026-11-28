@@ -50,4 +50,8 @@ class LedgerEntry {
         this.direction = direction;
         this.amountPaise = amountPaise;
     }
+
+    UUID accountId() {
+        return accountId;
+    }
 }

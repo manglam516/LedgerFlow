@@ -19,12 +19,17 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -69,6 +74,158 @@ class PaymentApiTests {
         assertJournal(transfer, "TRANSFER", 400);
         assertReconciliation(sender, 1_100);
         assertReconciliation(recipient, 400);
+    }
+
+    @Test
+    void listsOnlyWalletHistoryWithStablePagesAndFilters() throws Exception {
+        Client owner = register();
+        Client other = register();
+        Client admin = registerAdmin();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        UUID transfer = assertCompleted(request("/api/v1/transfers", owner,
+                Map.of("amountPaise", 30, "currency", "INR", "receiverWalletId", other.walletId())), "TRANSFER", 30);
+        UUID incoming = assertCompleted(request("/api/v1/transfers", other,
+                Map.of("amountPaise", 10, "currency", "INR", "receiverWalletId", owner.walletId())), "TRANSFER", 10);
+        entityManager.flush();
+
+        var ordered = Stream.of(topUp, transfer, incoming).map(UUID::toString)
+                .sorted(Comparator.reverseOrder()).toList();
+        history(owner, "/api/v1/transactions?size=2")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.hasNext").value(true))
+                .andExpect(jsonPath("$.items[0].id").value(ordered.get(0)))
+                .andExpect(jsonPath("$.items[1].id").value(ordered.get(1)));
+        history(owner, "/api/v1/transactions?size=2&page=1")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.hasNext").value(false))
+                .andExpect(jsonPath("$.items[0].id").value(ordered.get(2)));
+        history(owner, "/api/v1/transactions?type=TRANSFER&status=COMPLETED")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2));
+        history(owner, "/api/v1/transactions/" + incoming).andExpect(status().isOk())
+                .andExpect(jsonPath("$.debitWalletId").value(other.walletId().toString()))
+                .andExpect(jsonPath("$.creditWalletId").value(owner.walletId().toString()));
+        mvc.perform(get("/api/v1/transactions").header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
+                        .param("from", Instant.now().minusSeconds(3_600).toString())
+                        .param("to", Instant.now().plusSeconds(3_600).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(3));
+        mvc.perform(get("/api/v1/transactions").header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
+                        .param("from", Instant.now().plusSeconds(3_600).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(0));
+        history(owner, "/api/v1/transactions?size=101").andExpect(status().isBadRequest());
+        history(owner, "/api/v1/transactions?from=2027-01-01T00:00:00Z&to=2026-01-01T00:00:00Z")
+                .andExpect(status().isBadRequest());
+
+        history(other, "/api/v1/transactions/" + transfer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.creditWalletId").value(other.walletId().toString()));
+        history(other, "/api/v1/transactions/" + topUp).andExpect(status().isNotFound());
+        history(admin, "/api/v1/transactions/" + transfer).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/transactions")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void reversesTransferAndTopUpWithCompensatingEntriesAndReplay() throws Exception {
+        Client owner = register();
+        Client other = register();
+        Client admin = registerAdmin();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        UUID transfer = assertCompleted(request("/api/v1/transfers", owner,
+                Map.of("amountPaise", 30, "currency", "INR", "receiverWalletId", other.walletId())), "TRANSFER", 30);
+
+        entityManager.flush();
+        var originalTransferEntries = journalRows(transfer);
+        var originalTopUpEntries = journalRows(topUp);
+
+        String key = UUID.randomUUID().toString();
+        String original = reverse(admin, transfer, key).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.originalTransactionReference").value(transfer.toString()))
+                .andReturn().getResponse().getContentAsString();
+        UUID reversal = UUID.fromString(json.readTree(original).get("transactionReference").asText());
+        reverse(admin, transfer, key).andExpect(status().isCreated()).andExpect(content().string(original));
+        UUID topUpReversal = assertCompleted(reverse(admin, topUp, UUID.randomUUID().toString()),
+                "REVERSAL", 100);
+        entityManager.flush();
+        jdbc.execute("SET CONSTRAINTS transactions_balanced_postings, transactions_reversal_postings IMMEDIATE");
+
+        assertReconciliation(owner, 0);
+        assertReconciliation(other, 0);
+        assertThat(journalRows(transfer)).isEqualTo(originalTransferEntries);
+        assertThat(journalRows(topUp)).isEqualTo(originalTopUpEntries);
+        assertJournal(topUp, "TOP_UP", 100);
+        assertJournal(transfer, "TRANSFER", 30);
+        assertJournal(reversal, "REVERSAL", 30);
+        assertJournal(topUpReversal, "REVERSAL", 100);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM public.ledger_entries original JOIN public.ledger_entries compensation
+                ON original.account_id = compensation.account_id AND original.direction <> compensation.direction
+                AND original.amount_paise = compensation.amount_paise
+                WHERE original.transaction_id = ? AND compensation.transaction_id = ?
+                """, Integer.class, transfer, reversal)).isEqualTo(2);
+        history(owner, "/api/v1/transactions").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(4));
+        history(owner, "/api/v1/transactions?status=REVERSED").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2));
+        history(owner, "/api/v1/transactions?type=REVERSAL&status=COMPLETED").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2));
+        history(other, "/api/v1/transactions/" + reversal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.originalTransactionId").value(transfer.toString()));
+        reverse(admin, transfer, UUID.randomUUID().toString()).andExpect(status().isConflict());
+        reverse(admin, reversal, UUID.randomUUID().toString()).andExpect(status().isConflict());
+    }
+
+    @Test
+    void rejectsReversalsWithoutCurrentAdminAuthority() throws Exception {
+        Client owner = register();
+        Client admin = registerAdmin();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        reverse(owner, topUp, UUID.randomUUID().toString()).andExpect(status().isForbidden());
+        reverse(admin, UUID.randomUUID(), UUID.randomUUID().toString()).andExpect(status().isNotFound());
+        jdbc.update("""
+                UPDATE public.users SET role = 'USER'
+                WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)
+                """, admin.walletId());
+        reverse(admin, topUp, UUID.randomUUID().toString()).andExpect(status().isForbidden());
+        assertThat(balance(owner)).isEqualTo(100);
+    }
+
+    @Test
+    void rejectsReversalWhenCreditedWalletAlreadySpentTheFunds() throws Exception {
+        Client owner = register();
+        Client other = register();
+        Client admin = registerAdmin();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        request("/api/v1/transfers", owner,
+                Map.of("amountPaise", 70, "currency", "INR", "receiverWalletId", other.walletId()))
+                .andExpect(status().isCreated());
+
+        reverse(admin, topUp, UUID.randomUUID().toString()).andExpect(status().is(422));
+        assertThat(balance(owner)).isEqualTo(30);
+        assertThat(balance(other)).isEqualTo(70);
+    }
+
+    @Test
+    void databaseRejectsBalancedEntriesThatDoNotInvertTheOriginal() throws Exception {
+        Client owner = register();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        entityManager.flush();
+
+        UUID reversal = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public.transactions (id, transaction_type, amount_paise, original_transaction_id)
+                VALUES (?, 'REVERSAL', 100, ?)
+                """, reversal, topUp);
+        jdbc.update("""
+                INSERT INTO public.ledger_entries (id, transaction_id, account_id, direction, amount_paise)
+                SELECT gen_random_uuid(), ?, account_id, direction, amount_paise
+                FROM public.ledger_entries WHERE transaction_id = ?
+                """, reversal, topUp);
+        assertThatThrownBy(() -> jdbc.execute("SET CONSTRAINTS transactions_reversal_postings IMMEDIATE"))
+                .rootCause().isInstanceOfSatisfying(PSQLException.class, error -> {
+                    assertThat(error.getSQLState()).isEqualTo("23514");
+                    assertThat(error.getServerErrorMessage().getConstraint()).isEqualTo("transactions_reversal_postings");
+                });
     }
 
     @Test
@@ -334,6 +491,13 @@ class PaymentApiTests {
         return UUID.fromString(response.get("transactionReference").asText());
     }
 
+    private List<Map<String, Object>> journalRows(UUID reference) {
+        return jdbc.queryForList("""
+                SELECT id, account_id, direction, amount_paise, currency, created_at
+                FROM public.ledger_entries WHERE transaction_id = ? ORDER BY id
+                """, reference);
+    }
+
     private void assertJournal(UUID reference, String type, long amount) {
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM public.transactions WHERE id = ? AND transaction_type = ? AND amount_paise = ?
@@ -344,11 +508,23 @@ class PaymentApiTests {
     }
 
     private Client register() throws Exception {
+        return register(false);
+    }
+
+    private Client registerAdmin() throws Exception {
+        return register(true);
+    }
+
+    private Client register(boolean admin) throws Exception {
         String email = UUID.randomUUID() + "@example.test";
         String password = "test-password";
         mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("email", email, "password", password, "name", "Test"))))
                 .andExpect(status().isCreated());
+        if (admin) {
+            jdbc.update("UPDATE public.users SET role = 'ADMIN' WHERE email = ?", email);
+            entityManager.clear();
+        }
         String body = mvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("email", email, "password", password))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
@@ -356,6 +532,15 @@ class PaymentApiTests {
                 SELECT w.id FROM public.wallets w JOIN public.users u ON u.id = w.user_id WHERE u.email = ?
                 """, UUID.class, email);
         return new Client(wallet, json.readTree(body).get("accessToken").asText());
+    }
+
+    private ResultActions reverse(Client admin, UUID id, String key) throws Exception {
+        return mvc.perform(post("/api/v1/transactions/{id}/reverse", id)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token()).header("Idempotency-Key", key));
+    }
+
+    private ResultActions history(Client client, String url) throws Exception {
+        return mvc.perform(get(url).header(HttpHeaders.AUTHORIZATION, "Bearer " + client.token()));
     }
 
     private long balance(Client client) {
