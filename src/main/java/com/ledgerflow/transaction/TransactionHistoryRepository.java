@@ -16,19 +16,24 @@ import java.util.UUID;
 
 @Repository
 class TransactionHistoryRepository {
-    private static final String WALLET_HISTORY = """
+    private static final String POSTING_DETAILS = """
             SELECT t.id, t.transaction_type, t.amount_paise, t.currency, t.created_at,
                    t.original_transaction_id, reversal.id AS reversal_id,
                    debit_account.wallet_id AS debit_wallet_id, credit_account.wallet_id AS credit_wallet_id
-            FROM public.accounts owner
-            JOIN public.ledger_entries involvement ON involvement.account_id = owner.id
-            JOIN public.transactions t ON t.id = involvement.transaction_id
+            FROM public.transactions t
             JOIN public.ledger_entries debit ON debit.transaction_id = t.id AND debit.direction = 'DEBIT'
             JOIN public.accounts debit_account ON debit_account.id = debit.account_id
             JOIN public.ledger_entries credit ON credit.transaction_id = t.id AND credit.direction = 'CREDIT'
             JOIN public.accounts credit_account ON credit_account.id = credit.account_id
             LEFT JOIN public.transactions reversal ON reversal.original_transaction_id = t.id
-            WHERE owner.wallet_id = :walletId
+            WHERE TRUE
+            """;
+    private static final String WALLET_SCOPE = """
+             AND EXISTS (
+                SELECT 1 FROM public.accounts owner
+                JOIN public.ledger_entries involvement ON involvement.account_id = owner.id
+                WHERE owner.wallet_id = :walletId AND involvement.transaction_id = t.id
+             )
             """;
     private static final RowMapper<TransactionResponse> RESPONSE = (row, index) -> {
         UUID reversalId = row.getObject("reversal_id", UUID.class);
@@ -48,15 +53,18 @@ class TransactionHistoryRepository {
     }
 
     Optional<TransactionResponse> find(UUID walletId, UUID transactionId) {
-        return jdbc.sql(WALLET_HISTORY + " AND t.id = :transactionId")
+        return jdbc.sql(POSTING_DETAILS + WALLET_SCOPE + " AND t.id = :transactionId")
                 .param("walletId", walletId).param("transactionId", transactionId).query(RESPONSE).optional();
     }
 
     List<TransactionResponse> list(UUID walletId, TransactionType type, TransactionResponse.Status status,
                                    Instant from, Instant to, long offset, int limit) {
-        var sql = new StringBuilder(WALLET_HISTORY);
+        var sql = new StringBuilder(POSTING_DETAILS);
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("walletId", walletId);
+        if (walletId != null) {
+            sql.append(WALLET_SCOPE);
+            params.put("walletId", walletId);
+        }
         if (type != null) {
             sql.append(" AND t.transaction_type = :type");
             params.put("type", type.name());

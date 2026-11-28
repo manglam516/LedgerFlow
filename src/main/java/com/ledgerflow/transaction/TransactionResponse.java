@@ -5,10 +5,10 @@ import com.ledgerflow.ledger.TransactionType;
 import java.time.Instant;
 import java.util.UUID;
 
-record TransactionResponse(UUID id, TransactionType type, Status status, long amountPaise, String currency,
+public record TransactionResponse(UUID id, TransactionType type, Status status, long amountPaise, String currency,
                            Instant createdAt, UUID debitWalletId, UUID creditWalletId,
                            UUID originalTransactionId, UUID reversalTransactionId) {
-    enum Status {
+    public enum Status {
         COMPLETED,
         REVERSED
     }

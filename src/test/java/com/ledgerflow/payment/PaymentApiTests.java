@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -226,6 +227,142 @@ class PaymentApiTests {
                     assertThat(error.getSQLState()).isEqualTo("23514");
                     assertThat(error.getServerErrorMessage().getConstraint()).isEqualTo("transactions_reversal_postings");
                 });
+    }
+
+    @Test
+    void adminListsAndAggregatesWithoutExposingCredentials() throws Exception {
+        Client admin = registerAdmin();
+        var before = json.readTree(history(admin, "/api/v1/admin/analytics").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        Client owner = register();
+        Client receiver = register();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", owner,
+                Map.of("amountPaise", 100, "currency", "INR")), "TOP_UP", 100);
+        UUID transfer = assertCompleted(request("/api/v1/transfers", owner,
+                Map.of("amountPaise", 20, "currency", "INR", "receiverWalletId", receiver.walletId())), "TRANSFER", 20);
+        UUID reversal = assertCompleted(reverse(admin, transfer, UUID.randomUUID().toString()), "REVERSAL", 20);
+        entityManager.flush();
+
+        history(admin, "/api/v1/admin/users?role=ADMIN&size=1").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].role").value("ADMIN"))
+                .andExpect(jsonPath("$.items[0].password").doesNotExist())
+                .andExpect(jsonPath("$.items[0].passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.items[0].accessToken").doesNotExist());
+        String ownerEmail = jdbc.queryForObject("""
+                SELECT u.email FROM public.users u JOIN public.wallets w ON w.user_id = u.id WHERE w.id = ?
+                """, String.class, owner.walletId());
+        mvc.perform(get("/api/v1/admin/users").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token())
+                        .param("email", ownerEmail.toUpperCase(Locale.ROOT)).param("role", "USER"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].email").value(ownerEmail));
+        List<UUID> orderedUsers = jdbc.queryForList("""
+                SELECT id FROM public.users WHERE role = 'USER' ORDER BY created_at DESC, id DESC LIMIT 2
+                """, UUID.class);
+        List<UUID> orderedWallets = jdbc.queryForList("""
+                SELECT id FROM public.wallets ORDER BY created_at DESC, id DESC LIMIT 2
+                """, UUID.class);
+        for (int page = 0; page < 2; page++) {
+            history(admin, "/api/v1/admin/users?role=USER&size=1&page=" + page).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].id").value(orderedUsers.get(page).toString()));
+            history(admin, "/api/v1/admin/wallets?size=1&page=" + page).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].id").value(orderedWallets.get(page).toString()));
+        }
+        var orderedTransactions = Stream.of(topUp, transfer, reversal).map(UUID::toString)
+                .sorted(Comparator.reverseOrder()).toList();
+        for (int page = 0; page < orderedTransactions.size(); page++) {
+            history(admin, "/api/v1/admin/transactions?size=1&walletId=" + owner.walletId() + "&page=" + page)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].id").value(orderedTransactions.get(page)));
+        }
+        history(admin, "/api/v1/admin/wallets?size=1").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.hasNext").value(true));
+        history(admin, "/api/v1/admin/wallets?minBalancePaise=100").andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.id == '%s')].balancePaise".formatted(owner.walletId())).value(100));
+        history(admin, "/api/v1/admin/transactions?type=TRANSFER&status=REVERSED&walletId=" + owner.walletId())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(transfer.toString()));
+        history(admin, "/api/v1/admin/transactions?type=TOP_UP&walletId=" + owner.walletId())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(topUp.toString()));
+        history(admin, "/api/v1/admin/transactions?type=REVERSAL&status=COMPLETED")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].type").value("REVERSAL"));
+        history(admin, "/api/v1/admin/wallets?minBalancePaise=-1").andExpect(status().isBadRequest());
+
+        var after = json.readTree(history(admin, "/api/v1/admin/analytics").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        Map<String, Integer> expectedIncreases = Map.of(
+                "/totalUsers", 2, "/totalWallets", 2, "/totalWalletBalancePaise", 100, "/totalTransactions", 3,
+                "/topUps/volumePaise", 100, "/transfers/volumePaise", 20, "/reversals/volumePaise", 20,
+                "/grossPaymentVolumePaise", 120, "/netPaymentVolumePaise", 100);
+        for (String type : List.of("topUps", "transfers", "reversals")) {
+            assertThat(after.at("/" + type + "/count").longValue() - before.at("/" + type + "/count").longValue())
+                    .isEqualTo(1);
+        }
+        for (var entry : expectedIncreases.entrySet()) {
+            assertThat(after.at(entry.getKey()).decimalValue().subtract(before.at(entry.getKey()).decimalValue()))
+                    .as(entry.getKey()).isEqualByComparingTo(BigDecimal.valueOf(entry.getValue()));
+        }
+    }
+
+    @Test
+    void adminAnalyticsPreservesExactTotalsAboveBigint() throws Exception {
+        Client admin = registerAdmin();
+        var before = json.readTree(history(admin, "/api/v1/admin/analytics").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        for (Client owner : List.of(register(), register())) {
+            assertCompleted(request("/api/v1/top-ups", owner,
+                    Map.of("amountPaise", Long.MAX_VALUE, "currency", "INR")), "TOP_UP", Long.MAX_VALUE);
+        }
+        entityManager.flush();
+        var after = json.readTree(history(admin, "/api/v1/admin/analytics").andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        BigDecimal expected = BigDecimal.valueOf(Long.MAX_VALUE).multiply(BigDecimal.TWO);
+        for (String field : List.of("/totalWalletBalancePaise", "/grossPaymentVolumePaise", "/netPaymentVolumePaise")) {
+            assertThat(after.at(field).decimalValue().subtract(before.at(field).decimalValue()))
+                    .as(field).isEqualByComparingTo(expected);
+        }
+    }
+
+    @Test
+    void adminReconciliationReportsDriftAndMissingAccountsWithoutRepair() throws Exception {
+        Client admin = registerAdmin();
+        Client drift = register();
+        Client missing = register();
+        jdbc.update("UPDATE public.wallets SET balance_paise = 13 WHERE id = ?", drift.walletId());
+        jdbc.update("DELETE FROM public.accounts WHERE wallet_id = ?", missing.walletId());
+
+        history(admin, "/api/v1/admin/reconciliation?size=1").andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasNext").value(true))
+                .andExpect(jsonPath("$.discrepancies.length()").value(1));
+        history(admin, "/api/v1/admin/reconciliation?size=100").andExpect(status().isOk())
+                .andExpect(jsonPath("$.checkedAt").isString())
+                .andExpect(jsonPath("$.discrepancies[?(@.walletId == '%s')].storedPaise".formatted(drift.walletId()))
+                        .value(13))
+                .andExpect(jsonPath("$.discrepancies[?(@.walletId == '%s')].ledgerPaise".formatted(drift.walletId()))
+                        .value(0))
+                .andExpect(jsonPath("$.discrepancies[?(@.walletId == '%s')].accountPresent".formatted(missing.walletId()))
+                        .value(false));
+        history(admin, "/api/v1/admin/reconciliation?page=2147483647&size=100").andExpect(status().isOk())
+                .andExpect(jsonPath("$.discrepancies.length()").value(0))
+                .andExpect(jsonPath("$.hasNext").value(false));
+        assertThat(balance(drift)).isEqualTo(13);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.accounts WHERE wallet_id = ?",
+                Integer.class, missing.walletId())).isZero();
+    }
+
+    @Test
+    void adminEndpointsRequireTokenAndCurrentAdminRole() throws Exception {
+        Client admin = registerAdmin();
+        Client user = register();
+        jdbc.update("""
+                UPDATE public.users SET role = 'USER'
+                WHERE id = (SELECT user_id FROM public.wallets WHERE id = ?)
+                """, admin.walletId());
+        for (String endpoint : List.of("users", "wallets", "transactions", "analytics", "reconciliation")) {
+            String url = "/api/v1/admin/" + endpoint;
+            mvc.perform(get(url)).andExpect(status().isUnauthorized());
+            history(user, url).andExpect(status().isForbidden());
+            history(admin, url).andExpect(status().isForbidden());
+        }
     }
 
     @Test

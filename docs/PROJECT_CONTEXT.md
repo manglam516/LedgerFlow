@@ -109,8 +109,22 @@ An original's status is derived from whether a reversal exists. It is COMPLETED 
 
 Step 10 passed 61 Maven tests on fresh, disposable PostgreSQL 17.12. The suite verified scoped incoming and outgoing history, original entry preservation, and full transfer and top-up reversals. A live check upgraded populated V6 data and preserved exact replay. Two concurrent different-key requests for the same original returned one 201 and one 409. A reversal and concurrent top-up both posted, and an overflowing reversal rolled back alongside another successful payment before a same-key retry succeeded. The live run ended with 11 postings and 22 entries, and balances reconciled. Offset pagination can shift under concurrent writes, and only full reversals are supported.
 
+## Implemented admin reporting and reconciliation
+The read-only `/api/v1/admin` endpoints require both an ADMIN JWT and a current ADMIN role in PostgreSQL. User projections select only ID, display name, email, role, and creation time. No admin response selects password hashes, signing secrets, or tokens.
+
+- `GET /users` filters by role and exact canonical email. `GET /wallets` filters by user ID and minimum balance in paise. Both sort by creation time and UUID descending.
+- `GET /transactions` reuses the history posting projection and derived status. Administrators can view all postings or filter by wallet UUID, type, status, and date range. List endpoints use zero-based pages, sizes from 1 to 100, and `hasNext`.
+- `GET /analytics` aggregates all-time counts and exact paise totals in one SQL statement. Total transactions include reversals. Per-type volumes count each posting once. Gross payment volume is top-up plus transfer volume, including payments that were later reversed. Net payment volume subtracts reversal amounts. These volumes measure payment activity. The sum of current wallet balances separately measures the stored wallet liabilities.
+- `GET /reconciliation` returns the snapshot timestamp, wallets checked, discrepancy count, and a UUID-sorted page of affected wallets. Each detail shows stored paise, ledger credits minus debits, and whether the wallet has an account. A missing account is a discrepancy even when both balances are zero.
+
+The reconciliation query computes ledger totals in PostgreSQL and reads its summary and page in a single MVCC statement snapshot. A payment that commits during the query cannot expose a balance from one version and entries from another. This avoids holding locks against payment writers. Separate page requests take separate snapshots. A multi-query report could instead use a read-only REPEATABLE READ transaction, at the cost of a longer-lived snapshot. The application receives only a bounded page, but the database still scans the relevant wallet and ledger data for each full reconciliation.
+
+Spring Scheduling runs reconciliation when `RECONCILIATION_ENABLED=true`. It defaults to disabled. `RECONCILIATION_INITIAL_DELAY` defaults to `PT1M` and `RECONCILIATION_FIXED_DELAY` defaults to `PT15M`. Each run logs structured counts and up to 100 discrepancy details, including a flag when details are truncated. Fixed delay starts after the preceding run finishes. Each enabled application process schedules its own job. There is no automatic repair or financial write.
+
+Step 11 passed 65 Maven tests on fresh, disposable PostgreSQL 17.12. The suite verified API access, paging, sorting, filtering, reversal analytics, exact totals above BIGINT, and credential exclusions. Live checks confirmed on-demand reporting runs with scheduling disabled, the opt-in environment settings start repeated checks, and a payment paused after uncommitted balance changes does not cause a false discrepancy. The scheduled and on-demand checks both reported injected drift without writing balances, transactions, or entries. Scan cost on large ledgers and coordinating the schedule across multiple instances remain open.
+
 ## Remaining REST API drafts
-Refresh tokens, profile updates, top-up and transfer-specific reads, and admin monitoring endpoints remain planned. Partial refunds and scheduled reconciliation are future work.
+Refresh tokens, profile updates, and top-up and transfer-specific reads remain planned. Partial refunds, automatic repair, and the frontend remain outside the current scope.
 
 ## Technology decisions and alternatives
 | Choice | Purpose and rationale / trade-off |
@@ -136,8 +150,8 @@ Refresh tokens, profile updates, top-up and transfer-specific reads, and admin m
 ## Roadmap
 1. Requirements (complete initial baseline).
 2. System design (initial draft complete; refine as needed).
-3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, the internal ledger foundation, idempotent top-up and transfer APIs, wallet concurrency control, transaction history, and full reversals are complete.
-4. Advanced backend: scheduled reconciliation and partial refunds. Defer Redis until measured caching or rate-limiting demand, Kafka until a concrete event-streaming need, and the transactional outbox until there is a reliability requirement for publishing committed database changes.
+3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, the internal ledger foundation, idempotent top-up and transfer APIs, wallet concurrency control, transaction history, full reversals, admin reporting, and reconciliation are complete.
+4. Advanced backend: partial refunds and operational reconciliation improvements. Defer Redis until measured caching or rate-limiting demand, Kafka until a concrete event-streaming need, and the transactional outbox until there is a reliability requirement for publishing committed database changes.
 5. Frontend: begin early after basic APIs, expand alongside backend.
 6. Testing: incremental throughout; final integration/concurrency/failure checks.
 7. Deployment: optional later cloud/CI work; no deployment claim until verified.

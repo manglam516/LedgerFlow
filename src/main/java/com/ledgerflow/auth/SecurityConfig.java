@@ -54,7 +54,7 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/transactions", "/api/v1/transactions/{id}",
                                 "/api/v1/users/me",
                                 "/api/v1/wallets/me", "/api/v1/wallets/me/balance").hasAnyRole("USER", "ADMIN")
-                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(authentication)))
                 .build();

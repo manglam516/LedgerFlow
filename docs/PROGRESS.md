@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 55%, a rough planning estimate that includes transaction history and full reversals.
+Updated 28 November 2026. Estimated overall progress is 60%, a rough planning estimate that includes admin reporting and reconciliation.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, and full administrator reversals are implemented. Frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, full administrator reversals, and admin reporting and reconciliation are implemented. Frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -93,6 +93,15 @@ Updated 28 November 2026. Estimated overall progress is 55%, a rough planning es
 - The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 61 tests and zero failures, errors, or skips. Flyway applied V1–V7 and the suite left no payment fixtures. Tests covered incoming and outgoing transfers, top-ups and reversals in history, deterministic pagination and filters, access restrictions, full compensation, exact original ledger-row preservation, replay, insufficient funds, and the database check for invalid compensation.
 - Separate live HTTP checks upgraded populated V6 data, preserved exact idempotency replay, and forced a distinct-key reversal race with one 201 and one 409. A reversal and top-up on the same wallet both committed. A transfer reversal that overflowed the credit wallet rolled back while a concurrent top-up succeeded. The failed claim left no committed reversal or response, its key succeeded after the balance changed, and the original entries stayed intact. The live run ended with 11 transactions, 22 entries, and 11 completed keys. Wallet balances reconciled and the development database was untouched.
 - Partial refunds, admin dashboards, scheduled reconciliation, key retention, and sustained-load measurement are pending.
+
+## Step 11 — Admin reporting and reconciliation — 28 November 2026
+- Added read-only admin endpoints for users, wallets, transactions, analytics, and on-demand reconciliation. Authentication requires an ADMIN JWT and a current ADMIN database role. Explicit response fields exclude credentials and tokens. Paginated lists use bounded reads and deterministic ordering. Admin transactions reuse the existing ledger-based history query.
+- Analytics uses PostgreSQL counts and exact sums. Total transactions count reversals, gross payment volume counts original top-ups and transfers, and net payment volume subtracts reversal amounts. Current wallet liabilities are reported separately. Database aggregation avoids loading individual postings into Java.
+- Reconciliation reuses credits minus debits, flags missing ledger accounts, and computes counts and a page of discrepancies from one read-only PostgreSQL statement snapshot. A multi-query alternative would need a repeatable-read boundary. The full scan has a database cost and each requested page sees a new snapshot.
+- Optional Spring Scheduling uses a fixed delay after a run finishes. Enable with `RECONCILIATION_ENABLED=true`, with ISO-8601 `RECONCILIATION_INITIAL_DELAY` and `RECONCILIATION_FIXED_DELAY` settings. Structured logs include summary counts and up to 100 discrepancy details. Each enabled app instance runs its own schedule. No repair or financial writes occur.
+- The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 65 tests and zero failures, errors, or skips. Flyway applied V1–V7. The suite verified ADMIN access to all five routes, anonymous, USER, and demoted ADMIN rejection, credential exclusions, list pagination, ordering and filters, gross and net reversal analytics, exact totals above BIGINT, and reporting of balance drift and missing accounts.
+- Live HTTP checks confirmed on-demand reconciliation works with scheduling disabled. With environment overrides enabled, the schedule ran repeatedly and logged structured discrepancy details. While a transfer paused after uncommitted balance updates, the report remained consistent before and after commit. The injected drift and financial row counts were unchanged by either reconciliation path. The Maven suite left no payment fixtures and the development database was untouched.
+- No migration or dependency was needed. Frontend, automated repairs, large-data performance tuning, and scheduler coordination across instances remain pending.
 
 ## Next milestone
 Confirm the next milestone before starting new work.
