@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 25%, a rough planning estimate based on the completed backend setup, user persistence, and authentication milestones.
+Updated 28 November 2026. Estimated overall progress is 30%, a rough planning estimate based on completed backend setup, user persistence, authentication, and wallet provisioning.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, and the authenticated user profile are implemented. Wallet provisioning, payments, ledger, idempotency, frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, and wallet provisioning and reads are implemented. Payments, ledger, idempotency, frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -42,8 +42,17 @@ Updated 28 November 2026. Estimated overall progress is 25%, a rough planning es
 - The API tests used MockMvc with the security filters enabled. They covered registration and login, exact and case-variant duplicates, concurrent duplicates, invalid inputs and credentials, BCrypt verification and response field exclusions, valid and rejected tokens, and USER/ADMIN access. A duplicate leaves the original account usable. Tests removed their own randomly named API fixtures, and repository tests rolled back.
 - Fresh database bootstrap and CI remain unverified. Refresh tokens, immediate token revocation, and admin business endpoints remain pending.
 
+## Step 5 — Wallet management — 28 November 2026
+- Added Flyway V2 and the wallet entity, repository, service, controller, and response DTOs in `com.ledgerflow.wallet`. V2 backfills one wallet for each existing user in the same migration as the table creation.
+- Wallets have independent UUIDs and a unique user foreign key. The foreign key prevents deleting a user while their wallet exists. A shared user/wallet primary key would save an index at the cost of coupling their identities. PostgreSQL supplies the zero balance, INR, and insert timestamps, with checks for nonnegative balance and INR currency. Balances use BIGINT paise and Java long. Future balance writes will maintain `updated_at`.
+- Registration owns the transaction and flushes the user first for precise duplicate-email handling. Wallet provisioning requires an active transaction, so a failure rolls both inserts back. A database trigger could enforce provisioning for other writers but would hide the behavior from the application flow. The unique constraint enforces at most one wallet in the database. The migration and registration provide the corresponding wallet.
+- `GET /api/v1/wallets/me` and `GET /api/v1/wallets/me/balance` resolve the owner from the signed JWT subject for USER and ADMIN. A missing wallet returns 404. The wallet API is read-only.
+- Flyway applied V2 to local PostgreSQL 17.12 during implementation. The verification run confirmed the Compose database was healthy and Flyway validated V1 and V2. With the database variables and a temporary JWT signing key set, `./mvnw -o test` passed 15 tests with zero failures, errors, or skips: eight auth and wallet API tests, three wallet database tests, three user repository tests, and one startup test.
+- The API tests verified automatic zero-INR wallet provisioning, rollback of both flushed inserts on an injected provisioning failure, owner-scoped reads even when another real user's ID is supplied, and rejection of anonymous reads and balance writes. Existing authentication and user persistence tests passed.
+- The database tests assert that PostgreSQL rejects a second wallet for the same user and a negative balance update through the named constraints. A rollback-only schema runs the V1 and V2 SQL scripts with two existing users and verifies the resulting two zero-INR wallets and initial timestamps. A full fresh-instance bootstrap and CI remain unverified.
+
 ## Next milestone
-Design the wallet schema and decide how to provision wallets for existing users and atomically for future registrations.
+Design the ledger and balance-changing operations. Top-ups, transfers, and ledger entries are pending.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

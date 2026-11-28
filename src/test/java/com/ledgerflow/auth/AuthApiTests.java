@@ -1,5 +1,6 @@
 package com.ledgerflow.auth;
 
+import com.ledgerflow.wallet.WalletService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +16,8 @@ import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -25,8 +28,12 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -37,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AuthApiTests {
     private static final String PASSWORD = "test-password";
     private final String email = UUID.randomUUID() + "@example.test";
+    private final String otherEmail = UUID.randomUUID() + "@example.test";
     private final String submittedEmail = "  " + email.toUpperCase(Locale.ROOT) + "  ";
     private final JsonMapper json = JsonMapper.builder().build();
 
@@ -48,10 +56,15 @@ class AuthApiTests {
     private JwtEncoder jwtEncoder;
     @Autowired
     private PasswordEncoder passwordEncoder;
+    @MockitoSpyBean
+    private WalletService walletService;
 
     @AfterEach
     void removeTestUser() {
-        jdbc.update("DELETE FROM public.users WHERE email = ?", email);
+        jdbc.update("""
+                DELETE FROM public.wallets WHERE user_id IN (SELECT id FROM public.users WHERE email IN (?, ?))
+                """, email, otherEmail);
+        jdbc.update("DELETE FROM public.users WHERE email IN (?, ?)", email, otherEmail);
     }
 
     @Test
@@ -183,6 +196,64 @@ class AuthApiTests {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void registersWalletAndReadsOnlyTheAuthenticatedUsersWallet() throws Exception {
+        mvc.perform(get("/api/v1/wallets/me")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/wallets/me/balance")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registration(PASSWORD)))
+                .andExpect(status().isCreated());
+
+        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registration(PASSWORD, otherEmail, "Other user")))
+                .andExpect(status().isCreated());
+        UUID otherUserId = jdbc.queryForObject("SELECT id FROM public.users WHERE email = ?",
+                UUID.class, otherEmail);
+        jdbc.update("UPDATE public.wallets SET balance_paise = 123 WHERE user_id = ?", otherUserId);
+
+        UUID ownerId = jdbc.queryForObject("SELECT id FROM public.users WHERE email = ?", UUID.class, email);
+        UUID walletId = jdbc.queryForObject("SELECT id FROM public.wallets WHERE user_id = ?", UUID.class, ownerId);
+        String authorization = "Bearer " + login();
+
+        mvc.perform(get("/api/v1/wallets/me").header(HttpHeaders.AUTHORIZATION, authorization)
+                        .param("userId", otherUserId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(walletId.toString()))
+                .andExpect(jsonPath("$.balancePaise").value(0))
+                .andExpect(jsonPath("$.currency").value("INR"))
+                .andExpect(jsonPath("$.createdAt").isString())
+                .andExpect(jsonPath("$.updatedAt").isString());
+        mvc.perform(get("/api/v1/wallets/me/balance").header(HttpHeaders.AUTHORIZATION, authorization)
+                        .param("userId", otherUserId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.balancePaise").value(0))
+                .andExpect(jsonPath("$.currency").value("INR"));
+        mvc.perform(post("/api/v1/wallets/me/balance").header(HttpHeaders.AUTHORIZATION, authorization))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void rollsBackTheUserAndWalletWhenProvisioningFails() {
+        var attemptedUserId = new AtomicReference<UUID>();
+        WalletService walletTarget = AopTestUtils.getUltimateTargetObject(walletService);
+        doAnswer(invocation -> {
+            attemptedUserId.set(invocation.getArgument(0, UUID.class));
+            invocation.callRealMethod();
+            throw new IllegalStateException("Simulated provisioning failure");
+        }).when(walletTarget).provision(any(UUID.class));
+
+        assertThatThrownBy(() ->
+                        mvc.perform(post("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                                .content(registration(PASSWORD))))
+                .hasRootCauseMessage("Simulated provisioning failure");
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.users WHERE email = ?",
+                Integer.class, email)).isZero();
+        assertThat(attemptedUserId.get()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.wallets WHERE user_id = ?",
+                Integer.class, attemptedUserId.get())).isZero();
     }
 
     private int registerAtStart(CountDownLatch ready, CountDownLatch start) throws Exception {

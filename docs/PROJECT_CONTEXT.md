@@ -40,12 +40,18 @@ Registration accepts a display name, email, and password. The application strips
 
 Login issues an HS256 JWT with the user UUID as subject, issuer, role, and expiration. The signing key comes from JWT_SECRET. JWT_TTL defaults to 15 minutes. Spring Security validates bearer tokens without an HTTP session and maps USER and ADMIN to authorities. Both roles can read their own profile and the admin route namespace requires ADMIN. Authorization uses the role at token issuance for the token's lifetime. Server-side sessions would support immediate revocation at the cost of tracking session state. A shared HS256 key fits the monolith. Asymmetric signing would let independent services validate tokens without access to the signing key. Refresh, revocation, and admin business endpoints are future work.
 
-The full Maven suite passed on the existing PostgreSQL 17.12 instance with 10 tests. Authentication coverage includes exact, case-variant, and concurrent duplicate registration, input and credential validation, BCrypt storage and public responses, bearer token validation, and role enforcement. Fresh database bootstrap and CI remain unverified.
+The Step 4 Maven suite passed on the existing PostgreSQL 17.12 instance with 10 tests. Authentication coverage includes exact, case-variant, and concurrent duplicate registration, input and credential validation, BCrypt storage and public responses, bearer token validation, and role enforcement. Fresh database bootstrap and CI remain unverified.
+
+## Implemented wallet management
+The wallet feature owns a UUID-keyed wallet with a unique foreign key to its user. Flyway V2 backfills existing users. PostgreSQL defaults wallets to zero paise and INR and checks both the nonnegative balance and fixed currency. It provides the creation and initial update timestamps. Registration writes the user and wallet in one transaction. The database rejects a second wallet for the same user and prevents deleting a user while their wallet exists.
+
+The wallet and balance endpoints use the validated JWT subject as the owner ID. They return integer paise and currency, and the wallet response includes its ID and timestamps. A database trigger could enforce provisioning for future writers outside the application. The current service transaction keeps provisioning explicit and uses the same rollback boundary as registration. An independent wallet UUID gives the wallet its own identity. A shared user and wallet primary key would save an index and couple those identities.
+
+The Step 5 Maven suite passed 15 tests on PostgreSQL 17.12. It verified both wallet constraints, atomic registration and rollback, owner-scoped API reads, and the backfill for two existing users in a rollback-only schema. Authentication and user repository regressions passed. A full fresh-instance bootstrap and CI remain unverified.
 
 ## Remaining schema draft (refine before implementation)
 | Table | Intended fields and constraints |
 |---|---|
-| wallets | UUID PK, unique user_id FK, BIGINT balance, currency, timestamps; nonnegative balance |
 | accounts | UUID PK, nullable wallet_id FK (system accounts), unique account_code, account_type (WALLET/CLEARING), currency; at most one account per wallet |
 | transactions | UUID PK, unique reference, type (TOP_UP/TRANSFER/REFUND), status, nullable sender_wallet_id/receiver_wallet_id FKs, amount, currency, timestamps |
 | ledger_entries | UUID PK, transaction_id/account_id FKs, DEBIT/CREDIT, positive amount, created_at; append-only |
@@ -58,7 +64,7 @@ Users 1:1 wallets; wallets 1:1 wallet accounts; system accounts have no wallet; 
 A check-then-insert alone is racy: two requests can both observe absence. Use database uniqueness and safe conflict handling, request fingerprints, explicit outcome/replay semantics, and atomic linkage to financial changes. PostgreSQL uniqueness violations may abort the active transaction, so plan conflict handling carefully (e.g., ON CONFLICT or separate transaction boundaries as appropriate). Lock/update wallets safely, choose consistent lock ordering to reduce deadlocks, and test rollback and concurrent requests. Exact strategy is not finalized; do not introduce Redis as the authority for deduplication.
 
 ## Draft REST API
-Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh design pending); GET/PATCH `/users/me`; GET `/wallets/me`, `/wallets/me/balance` (final path to confirm); POST `/top-ups`, GET `/top-ups/{id}`; POST `/transfers`, GET `/transfers/{id}`, GET `/transfers`; GET `/transactions`, `/transactions/{id}`; GET `/admin/users`, `/admin/transactions`, `/admin/analytics`. Mutating payment requests use Idempotency-Key, amount in paise, currency, receiverWalletId where applicable; authenticated sender, not client-provided sender. Registration, login, and GET `/users/me` are implemented with bearer JWT authentication. The remaining API contracts are drafts. HTTP 200/201, 400, 401, 403, 404, 409, optional 422, 429, 500 as appropriate.
+Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh design pending); GET/PATCH `/users/me`; GET `/wallets/me`, `/wallets/me/balance`; POST `/top-ups`, GET `/top-ups/{id}`; POST `/transfers`, GET `/transfers/{id}`, GET `/transfers`; GET `/transactions`, `/transactions/{id}`; GET `/admin/users`, `/admin/transactions`, `/admin/analytics`. Mutating payment requests use Idempotency-Key, amount in paise, currency, receiverWalletId where applicable; authenticated sender, not client-provided sender. Registration, login, and the user and wallet GET endpoints are implemented. The GET endpoints require bearer JWT authentication. The remaining API contracts are drafts. HTTP 200/201, 400, 401, 403, 404, 409, optional 422, 429, 500 as appropriate.
 
 ## Technology decisions and alternatives
 | Choice | Purpose and rationale / trade-off |
@@ -84,7 +90,7 @@ Base `/api/v1`: POST `/auth/register`, `/auth/login`, `/auth/refresh` (refresh d
 ## Roadmap
 1. Requirements (complete initial baseline).
 2. System design (initial draft complete; refine as needed).
-3. Backend: setup, user persistence, registration, and authentication complete. Next is wallet design and provisioning, followed by ledger, top-up/transfer, idempotency, and concurrency work.
+3. Backend: setup, user persistence, registration, authentication, and wallet provisioning and reads complete. Next is ledger design, followed by top-up/transfer, idempotency, and concurrency work.
 4. Advanced backend: reversals, reconciliation, outbox/events/cache if justified.
 5. Frontend: begin early after basic APIs, expand alongside backend.
 6. Testing: incremental throughout; final integration/concurrency/failure checks.
