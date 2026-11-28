@@ -1,13 +1,15 @@
 package com.ledgerflow.payment;
 
+import com.ledgerflow.idempotency.IdempotentResponse;
 import jakarta.validation.Valid;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
@@ -22,14 +24,18 @@ class PaymentController {
     }
 
     @PostMapping("/top-ups")
-    @ResponseStatus(HttpStatus.CREATED)
-    PaymentResponse topUp(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody TopUpRequest request) {
-        return payments.topUp(UUID.fromString(jwt.getSubject()), request.amountPaise());
+    ResponseEntity<String> topUp(@AuthenticationPrincipal Jwt jwt, @RequestHeader("Idempotency-Key") String key,
+                                 @Valid @RequestBody TopUpRequest request) {
+        return respond(payments.topUp(UUID.fromString(jwt.getSubject()), key, request));
     }
 
     @PostMapping("/transfers")
-    @ResponseStatus(HttpStatus.CREATED)
-    PaymentResponse transfer(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody TransferRequest request) {
-        return payments.transfer(UUID.fromString(jwt.getSubject()), request.receiverWalletId(), request.amountPaise());
+    ResponseEntity<String> transfer(@AuthenticationPrincipal Jwt jwt, @RequestHeader("Idempotency-Key") String key,
+                                    @Valid @RequestBody TransferRequest request) {
+        return respond(payments.transfer(UUID.fromString(jwt.getSubject()), key, request));
+    }
+
+    private ResponseEntity<String> respond(IdempotentResponse response) {
+        return ResponseEntity.status(response.status()).contentType(MediaType.APPLICATION_JSON).body(response.body());
     }
 }

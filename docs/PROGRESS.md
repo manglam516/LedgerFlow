@@ -1,10 +1,10 @@
 # LedgerFlow — progress log
-Updated 28 November 2026. Estimated overall progress is 40%, a rough planning estimate that includes the completed simulated top-up and transfer APIs.
+Updated 28 November 2026. Estimated overall progress is 45%, a rough planning estimate that includes idempotent simulated top-ups and transfers.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
 - The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
-- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and simulated top-up and transfer APIs are implemented. Idempotency, frontend, CI, and deployment are pending.
+- Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, and idempotent simulated top-up and transfer APIs are implemented. Advanced concurrency, frontend, CI, and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
 - Changed `compose.yaml` and `src/main/resources/application.properties` to use `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Added a committable `.env.example` with a blank password and an ignored local `.env` with the existing development settings.
@@ -69,8 +69,16 @@ Updated 28 November 2026. Estimated overall progress is 40%, a rough planning es
 - `./mvnw -o test` passed 46 tests on fresh, disposable PostgreSQL 17.12 with zero failures, errors, or skips. Flyway applied V1–V5. The suite ran 13 payment API cases, 17 ledger, eight auth and wallet API, four wallet database, three user repository, and one startup test. Payment coverage includes successful postings and reconciliation, spoofed payer fields, malformed or missing bearer tokens, invalid inputs and currencies, incorrect recipients, insufficient funds, and receiver overflow that rolls back the sender debit without creating entries. Post-test checks found only the seeded clearing account. The development database was outside the run.
 - Redis, Kafka, and the transactional outbox are deferred. Revisit Redis only for a measured cache or rate-limiting need. Revisit Kafka when durable event streaming has a concrete consumer and a transactional outbox when reliable publication of committed database changes is required. PostgreSQL remains the financial source of truth.
 
+## Step 8 — Payment idempotency — 28 November 2026
+- Added Flyway V6, the idempotency entity, repository, and transactional service. Both payment routes require an Idempotency-Key. The unique scope is the authenticated user and case-sensitive key across both operations. The versioned SHA-256 fingerprint covers operation, paise, INR, and the normalized receiver wallet UUID where applicable.
+- `INSERT … ON CONFLICT DO NOTHING` atomically claims the key. At READ COMMITTED, a separate query sees a winner that committed while the insert waited. Identical requests replay the stored JSON, HTTP status, and transaction reference. A different valid payload or operation returns 409. An acquisition blocked for five seconds returns a retryable 503 with `Retry-After: 1`.
+- The claim and successful response share the transaction with the ledger and wallet balance changes. A deferred database check prevents committing an unfinished claim. Failures and crashes before commit release the key when PostgreSQL rolls back the transaction. A lost response after commit can be replayed. PostgreSQL provides one atomic boundary. Redis would add cross-store coordination. The current design retains successful records indefinitely and competing requests may wait or need to retry.
+- The full `./mvnw -o test` suite passed on fresh, disposable PostgreSQL 17.12 with 52 tests and zero failures, errors, or skips. Flyway applied V1–V6. The suite ran 19 payment API cases, 17 ledger, eight auth and wallet API, four wallet database, three user repository, and one startup test. Coverage includes exact response and status replay, conflicts across amounts, recipients and operations, key validation and user scoping, separate payments for different keys, rollback and key reuse, reconciliation, and rejection of pending claims at commit.
+- Live HTTP checks on the disposable instance forced concurrent same-key requests and verified one committed transaction, two ledger entries, and a single balance credit. A changed payload returned 409. A held claim returned 503 with `Retry-After: 1` and the key worked after rollback. A client disconnected before commit, then replayed the stored 201 and exact body without an extra posting. The Maven suite left no payment fixtures, and the disposable instance was removed after the HTTP checks. The development database was untouched.
+- Successful records remain indefinitely. Key retention and broader wallet contention and deadlock handling remain open.
+
 ## Next milestone
-Design and implement idempotency for payment requests. Reversals and transaction history remain pending.
+Wallet concurrency and deadlock handling. Key retention, reversals, and transaction history are pending.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

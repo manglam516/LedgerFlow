@@ -5,6 +5,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.util.PSQLException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -18,11 +19,14 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -68,6 +72,125 @@ class PaymentApiTests {
     }
 
     @Test
+    void replaysOriginalResponseAndScopesTheKeyToAuthenticatedUser() throws Exception {
+        Client owner = register();
+        Client other = register();
+        String key = UUID.randomUUID().toString();
+        var payload = Map.of("amountPaise", 250, "currency", "INR");
+        String original = request("/api/v1/top-ups", owner, payload, key)
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        request("/api/v1/top-ups", owner, payload, key)
+                .andExpect(status().isCreated()).andExpect(content().string(original));
+        assertThat(balance(owner)).isEqualTo(250);
+
+        UUID reference = UUID.fromString(json.readTree(original).get("transactionReference").asText());
+        entityManager.flush();
+        assertJournal(reference, "TOP_UP", 250);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM public.idempotency_records
+                WHERE idempotency_key = ? AND transaction_id = ? AND response_status = 201 AND response_body = ?
+                """, Integer.class, key, reference, original)).isEqualTo(1);
+        UUID otherReference = assertCompleted(request("/api/v1/top-ups", other, payload, key), "TOP_UP", 250);
+        assertThat(otherReference).isNotEqualTo(reference);
+        assertThat(balance(other)).isEqualTo(250);
+    }
+
+    @Test
+    void identicalPayloadsWithDifferentKeysPostSeparately() throws Exception {
+        Client owner = register();
+        String firstKey = UUID.randomUUID().toString();
+        String secondKey = UUID.randomUUID().toString();
+        var payload = Map.of("amountPaise", 125, "currency", "INR");
+
+        UUID first = assertCompleted(request("/api/v1/top-ups", owner, payload, firstKey), "TOP_UP", 125);
+        UUID second = assertCompleted(request("/api/v1/top-ups", owner, payload, secondKey), "TOP_UP", 125);
+        entityManager.flush();
+        jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE");
+
+        assertThat(first).isNotEqualTo(second);
+        assertJournal(first, "TOP_UP", 125);
+        assertJournal(second, "TOP_UP", 125);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM public.idempotency_records WHERE transaction_id IN (?, ?)
+                """, Integer.class, first, second)).isEqualTo(2);
+        assertReconciliation(owner, 250);
+    }
+
+    @Test
+    void rejectsKeyReuseWithDifferentAmountOrOperation() throws Exception {
+        Client owner = register();
+        Client receiver = register();
+        String key = UUID.randomUUID().toString();
+        assertCompleted(request("/api/v1/top-ups", owner, Map.of("amountPaise", 250, "currency", "INR"), key),
+                "TOP_UP", 250);
+        request("/api/v1/top-ups", owner, Map.of("amountPaise", 251, "currency", "INR"), key)
+                .andExpect(status().isConflict());
+        request("/api/v1/transfers", owner,
+                Map.of("amountPaise", 250, "currency", "INR", "receiverWalletId", receiver.walletId()), key)
+                .andExpect(status().isConflict());
+        assertThat(balance(owner)).isEqualTo(250);
+        assertThat(balance(receiver)).isZero();
+    }
+
+    @Test
+    void fingerprintsTheNormalizedTransferPayload() throws Exception {
+        Client sender = register();
+        Client receiver = register();
+        Client other = register();
+        request("/api/v1/top-ups", sender, Map.of("amountPaise", 1000, "currency", "INR"))
+                .andExpect(status().isCreated());
+
+        String key = UUID.randomUUID().toString();
+        String original = request("/api/v1/transfers", sender,
+                Map.of("amountPaise", 75, "currency", "INR", "receiverWalletId", receiver.walletId()), key)
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String reordered = """
+                {"receiverWalletId":"%s","currency":"INR","amountPaise":75}
+                """.formatted(receiver.walletId().toString().toUpperCase(Locale.ROOT));
+        mvc.perform(post("/api/v1/transfers").header(HttpHeaders.AUTHORIZATION, "Bearer " + sender.token())
+                        .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(reordered))
+                .andExpect(status().isCreated()).andExpect(content().string(original));
+        request("/api/v1/transfers", sender,
+                Map.of("amountPaise", 75, "currency", "INR", "receiverWalletId", other.walletId()), key)
+                .andExpect(status().isConflict());
+        assertThat(balance(sender)).isEqualTo(925);
+        assertThat(balance(receiver)).isEqualTo(75);
+        assertThat(balance(other)).isZero();
+    }
+
+    @Test
+    void rejectsMissingOrInvalidIdempotencyKeys() throws Exception {
+        Client owner = register();
+        var payload = Map.of("amountPaise", 100, "currency", "INR");
+        mvc.perform(post("/api/v1/top-ups").header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(payload)))
+                .andExpect(status().isBadRequest());
+        for (String key : new String[] {"", "bad key", "x".repeat(129)}) {
+            request("/api/v1/top-ups", owner, payload, key).andExpect(status().isBadRequest());
+        }
+        assertThat(balance(owner)).isZero();
+    }
+
+    @Test
+    void cannotCommitAnIncompleteIdempotencyClaim() throws Exception {
+        Client owner = register();
+        String key = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO public.idempotency_records (id, user_id, idempotency_key, request_hash)
+                SELECT ?, user_id, ?, ? FROM public.wallets WHERE id = ?
+                """, UUID.randomUUID(), key, "0".repeat(64), owner.walletId());
+
+        TestTransaction.flagForCommit();
+        assertThatThrownBy(TestTransaction::end)
+                .rootCause().isInstanceOfSatisfying(PSQLException.class, error -> {
+                    assertThat(error.getSQLState()).isEqualTo("23514");
+                    assertThat(error.getServerErrorMessage().getConstraint()).isEqualTo("idempotency_claim_completed");
+                });
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM public.idempotency_records WHERE idempotency_key = ?",
+                Integer.class, key)).isZero();
+    }
+
+    @Test
     void rejectsUnauthenticatedPayments() throws Exception {
         for (String endpoint : new String[] {"/api/v1/top-ups", "/api/v1/transfers"}) {
             mvc.perform(post(endpoint).contentType(MediaType.APPLICATION_JSON).content("{}"))
@@ -92,6 +215,7 @@ class PaymentApiTests {
     void rejectsInvalidTopUpInputs(String body) throws Exception {
         Client owner = register();
         mvc.perform(post("/api/v1/top-ups").header(HttpHeaders.AUTHORIZATION, "Bearer " + owner.token())
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isBadRequest());
         assertThat(balance(owner)).isZero();
@@ -146,8 +270,9 @@ class PaymentApiTests {
         TestTransaction.end();
 
         try {
-            request("/api/v1/transfers", sender,
-                    Map.of("amountPaise", 1, "currency", "INR", "receiverWalletId", receiver.walletId()))
+            String key = UUID.randomUUID().toString();
+            var payload = Map.of("amountPaise", 1, "currency", "INR", "receiverWalletId", receiver.walletId());
+            request("/api/v1/transfers", sender, payload, key)
                     .andExpect(status().is(422))
                     .andExpect(jsonPath("$.detail").value("Wallet balance would exceed the supported limit"));
             assertThat(balance(sender)).isEqualTo(10);
@@ -156,6 +281,21 @@ class PaymentApiTests {
                     SELECT count(*) FROM public.ledger_entries e
                     JOIN public.accounts a ON e.account_id = a.id WHERE a.wallet_id IN (?, ?)
                     """, Integer.class, sender.walletId(), receiver.walletId())).isZero();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM public.idempotency_records WHERE idempotency_key = ?",
+                    Integer.class, key)).isZero();
+
+            TestTransaction.start();
+            try {
+                jdbc.update("UPDATE public.wallets SET balance_paise = 0 WHERE id = ?", receiver.walletId());
+                assertCompleted(request("/api/v1/transfers", sender, payload, key), "TRANSFER", 1);
+                entityManager.flush();
+                jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE");
+                assertThat(balance(sender)).isEqualTo(9);
+                assertThat(balance(receiver)).isEqualTo(1);
+            } finally {
+                TestTransaction.flagForRollback();
+                TestTransaction.end();
+            }
         } finally {
             for (Client client : new Client[] {sender, receiver}) {
                 UUID wallet = client.walletId();
@@ -175,8 +315,12 @@ class PaymentApiTests {
     }
 
     private ResultActions request(String endpoint, Client client, Map<String, ?> body) throws Exception {
+        return request(endpoint, client, body, UUID.randomUUID().toString());
+    }
+
+    private ResultActions request(String endpoint, Client client, Map<String, ?> body, String key) throws Exception {
         return mvc.perform(post(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + client.token())
-                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
+                .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
     }
 
     private UUID assertCompleted(ResultActions result, String type, long amount) throws Exception {
