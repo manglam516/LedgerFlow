@@ -1,0 +1,10 @@
+services:
+  postgres:
+    labels:
+      com.ledgerflow.reliability: disposable
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    volumes: !override
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+        tmpfs:
+          size: 268435456

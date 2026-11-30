@@ -1,0 +1,58 @@
+services:
+  backend:
+    secrets:
+      - source: metrics_token
+        target: ledgerflow.monitoring.token
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    networks: [app, monitoring]
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - "./monitoring/prometheus.stack.yml:/etc/prometheus/prometheus.yml:ro"
+    secrets: [metrics_token]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: ${PROMETHEUS_MEMORY:-256m}
+    cpus: ${PROMETHEUS_CPUS:-0.5}
+
+  grafana:
+    image: grafana/grafana:13.3@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    networks: [edge, monitoring]
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--output", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 25s
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - "./monitoring/provisioning:/etc/grafana/provisioning:ro"
+      - "./monitoring/dashboards:/var/lib/grafana/dashboards:ro"
+    secrets: [grafana_password]
+    mem_limit: ${GRAFANA_MEMORY:-256m}
+    cpus: ${GRAFANA_CPUS:-0.5}
+
+networks:
+  monitoring:
+    internal: true
+
+secrets:
+  metrics_token:
+    file: "${METRICS_TOKEN_FILE:?Set METRICS_TOKEN_FILE when enabling monitoring}"
+  grafana_password:
+    file: "${GRAFANA_PASSWORD_FILE:?Set GRAFANA_PASSWORD_FILE when enabling monitoring}"

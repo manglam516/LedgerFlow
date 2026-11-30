@@ -39,6 +39,7 @@ build/
 .env
 .env.*
 !.env.example
+!.env.stack.example
 application-local.properties
 
 ### Logs ###

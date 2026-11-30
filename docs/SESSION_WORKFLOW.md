@@ -28,7 +28,7 @@ set +a
 - `set -a` / `source ./.env` / `set +a`: loads and exports the local environment variables.
 - `./mvnw spring-boot:run`: starts the Spring Boot backend.
 
-Only start the services when needed for implementation or verification.
+Only start the services when needed for implementation or verification. To run the full application through Nginx in a separate Compose project, see the [container guide](CONTAINERS.md).
 
 ## 3. End a Codex session
 

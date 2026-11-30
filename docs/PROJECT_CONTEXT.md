@@ -178,6 +178,10 @@ Step 13 passed 73 backend tests, 9 frontend unit tests, and 10 Chromium scenario
 
 The development and production profiles share the existing authorization, idempotency and schema contracts. The production profile validates HTTPS, Secure cookies, PostgreSQL TLS and signing-key configuration. Local request budgets bound password hashing, session churn, payment submissions and reconciliation reads. The limiter rejects before controller work and keeps no per-payment keys. Actuator exposes minimal probes and a dedicated-token Prometheus scrape route. An optional local Compose stack provisions Prometheus and Grafana. Payment counters distinguish committed writes from replay. ECS JSON audit events correlate security and administrative decisions with server-generated request IDs. The [security guide](SECURITY.md) describes configuration and the reverse-proxy, per-instance and key-rotation trade-offs.
 
+## Container delivery
+
+Separate multi-stage images serve Spring Boot on Java 21 and the React build through unprivileged Nginx. Browser requests remain same-origin. A separate Compose project keeps the backend and PostgreSQL off host ports and retains its own volume. GitHub Actions tests and scans Linux AMD64 images, transfers checksummed archives, and publishes commit-versioned packages after successful checks on `main`. The publishing job checks each registry manifest against its tested image config. See the [container guide](CONTAINERS.md) for the local and release workflows.
+
 ## Roadmap
 1. Requirements (complete initial baseline).
 2. System design (initial draft complete; refine as needed).

@@ -1,0 +1,150 @@
+name: CI and image publishing
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Test with disposable PostgreSQL and check resolved dependencies
+        run: |
+          ./mvnw -B -ntp clean verify
+          ./mvnw -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.10.0:list -DoutputFile=target/security-maven-dependencies.txt
+          python3 scripts/audit_maven.py target/security-maven-dependencies.txt target/security-maven-osv.json
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test, lint, type-check, build and audit the lockfile
+        run: |
+          npm ci
+          npm test
+          npm run lint
+          npm run build
+          npm audit --audit-level=high
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build application images
+        run: |
+          docker build --provenance=false --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t ledgerflow/backend:local .
+          docker build --provenance=false --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t ledgerflow/frontend:local frontend
+      - name: Run Chromium through Nginx and audit the disposable database
+        run: |
+          npm --prefix frontend ci
+          (cd frontend && npx playwright install --with-deps chromium)
+          python3 -B scripts/verify_containers.py
+      - name: Scan final images with Trivy
+        shell: bash
+        env:
+          TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+        run: |
+          mkdir -p target/ci-images target/trivy-cache target/trivy-reports
+          for service in backend frontend; do
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "ledgerflow/${service}:local")" = linux/amd64
+            docker image inspect --format '{{index .RepoTags 0}} {{.Os}}/{{.Architecture}} {{.Size}} bytes {{.Id}}' "ledgerflow/${service}:local"
+            docker image save "ledgerflow/${service}:local" -o "target/ci-images/$service.tar"
+            docker run --rm \
+              -v "$PWD/target/ci-images:/images:ro" \
+              -v "$PWD/target/trivy-cache:/root/.cache/trivy" \
+              "$TRIVY_IMAGE" image --no-progress --scanners vuln \
+              --format json --input "/images/$service.tar" > "target/trivy-reports/$service.json"
+            jq -r '.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL") |
+              [.VulnerabilityID, .Severity, .PkgName, .InstalledVersion, ((.FixedVersion // "") | if . == "" then "unfixed" else . end)] | @tsv' \
+              "target/trivy-reports/$service.json"
+            archive="target/ci-images/$service.tar"
+            config_path="$(tar -xOf "$archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("expected one image") end')"
+            config_hash="$(tar -xOf "$archive" -- "$config_path" | sha256sum | awk '{print $1}')"
+            printf 'sha256:%s\n' "$config_hash" > "target/ci-images/$service.config"
+          done
+          (cd target/ci-images && sha256sum backend.tar frontend.tar backend.config frontend.config > SHA256SUMS)
+          jq -e -s 'length == 2 and all(.[]; (.Results | type == "array" and length > 0) and all(.Results[]?.Vulnerabilities[]?;
+            (.Severity != "HIGH" and .Severity != "CRITICAL") or ((.FixedVersion // "") == "")))' \
+            target/trivy-reports/*.json
+      - name: Upload image vulnerability reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-vulnerability-reports
+          path: target/trivy-reports/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Transfer the scanned images to the publishing job
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scanned-images-${{ github.sha }}
+          path: target/ci-images/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: scanned-images-${{ github.sha }}
+          path: images
+      - name: Publish commit-versioned images to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          (cd images && sha256sum --check SHA256SUMS)
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          for service in backend frontend; do
+            docker image load -i "images/$service.tar"
+            release="ghcr.io/${GITHUB_REPOSITORY,,}-${service}:sha-$GITHUB_SHA"
+            tested_id="$(cat "images/$service.config")"
+            docker image tag "ledgerflow/${service}:local" "$release"
+            docker image push "$release"
+            manifest="$(docker buildx imagetools inspect --raw "$release")"
+            test "$(jq -er '.config.digest' <<< "$manifest")" = "$tested_id"
+            digest="$(docker buildx imagetools inspect "$release" | awk '$1 == "Digest:" {print $2}')"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s@%s (tested config %s)\n' "$release" "$digest" "$tested_id" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

@@ -1,0 +1,76 @@
+name: ledgerflow-stack
+
+services:
+  frontend:
+    image: ${FRONTEND_IMAGE:-ledgerflow/frontend:local}
+    build:
+      context: frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8088}:8080"
+    networks: [edge, app]
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${FRONTEND_MEMORY:-128m}
+    cpus: ${FRONTEND_CPUS:-0.5}
+
+  backend:
+    image: ${BACKEND_IMAGE:-ledgerflow/backend:local}
+    build:
+      context: .
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      SPRING_CONFIG_IMPORT: "optional:configtree:/run/secrets/"
+      DB_URL: "jdbc:postgresql://postgres:5432/${DB_NAME:?Set DB_NAME}"
+      DB_USER: "${DB_USER:?Set DB_USER}"
+      DB_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET}"
+      JWT_TTL: "${JWT_TTL:-PT15M}"
+      REFRESH_TTL: "${REFRESH_TTL:-P7D}"
+      REFRESH_COOKIE_SECURE: "${REFRESH_COOKIE_SECURE:-false}"
+      LEDGERFLOW_BROWSER_ORIGIN: "${LEDGERFLOW_BROWSER_ORIGIN:-http://127.0.0.1:${FRONTEND_PORT:-8088}}"
+      DB_POOL_MAX: "${DB_POOL_MAX:-10}"
+      DB_POOL_MIN: "${DB_POOL_MIN:-2}"
+      DB_CONNECTION_TIMEOUT_MS: "${DB_CONNECTION_TIMEOUT_MS:-5000}"
+    networks: [app, data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${BACKEND_MEMORY:-768m}
+    cpus: ${BACKEND_CPUS:-1.5}
+    stop_grace_period: 30s
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: "${DB_NAME:?Set DB_NAME}"
+      POSTGRES_USER: "${DB_USER:?Set DB_USER}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+    volumes:
+      - stack_postgres:/var/lib/postgresql/data
+    mem_limit: ${POSTGRES_MEMORY:-512m}
+    cpus: ${POSTGRES_CPUS:-1}
+
+networks:
+  edge:
+  app:
+    internal: true
+  data:
+    internal: true
+
+volumes:
+  stack_postgres:
