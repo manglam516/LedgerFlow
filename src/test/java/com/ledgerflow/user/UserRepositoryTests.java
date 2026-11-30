@@ -1,5 +1,6 @@
 package com.ledgerflow.user;
 
+import com.ledgerflow.PostgresIntegrationTest;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Transactional
-class UserRepositoryTests {
+class UserRepositoryTests extends PostgresIntegrationTest {
 
     @Autowired
     private UserRepository repository;

@@ -1,5 +1,6 @@
 package com.ledgerflow.wallet;
 
+import com.ledgerflow.PostgresIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.postgresql.util.PSQLException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Transactional
-class WalletDatabaseTests {
+class WalletDatabaseTests extends PostgresIntegrationTest {
     @Autowired
     private JdbcTemplate jdbc;
 

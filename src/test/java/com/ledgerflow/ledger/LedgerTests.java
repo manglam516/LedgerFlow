@@ -1,5 +1,6 @@
 package com.ledgerflow.ledger;
 
+import com.ledgerflow.PostgresIntegrationTest;
 import com.ledgerflow.user.User;
 import com.ledgerflow.user.UserRepository;
 import com.ledgerflow.wallet.WalletService;
@@ -22,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Transactional
-class LedgerTests {
+class LedgerTests extends PostgresIntegrationTest {
     @Autowired
     private UserRepository users;
     @Autowired

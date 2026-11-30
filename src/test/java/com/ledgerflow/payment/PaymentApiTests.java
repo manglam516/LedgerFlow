@@ -1,5 +1,6 @@
 package com.ledgerflow.payment;
 
+import com.ledgerflow.PostgresIntegrationTest;
 import com.ledgerflow.ledger.LedgerReconciliationService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @Transactional
-class PaymentApiTests {
+class PaymentApiTests extends PostgresIntegrationTest {
     private final JsonMapper json = JsonMapper.builder().build();
 
     @Autowired
@@ -573,6 +574,28 @@ class PaymentApiTests {
                 .andExpect(jsonPath("$.detail").value("Insufficient funds"));
         assertThat(balance(owner)).isZero();
         assertThat(balance(recipient)).isZero();
+    }
+
+    @Test
+    void preservesTheMaximumPaiseAcrossHistoryAndAOnePaiseTransfer() throws Exception {
+        Client sender = register();
+        Client recipient = register();
+        UUID topUp = assertCompleted(request("/api/v1/top-ups", sender,
+                Map.of("amountPaise", Long.MAX_VALUE, "currency", "INR")), "TOP_UP", Long.MAX_VALUE);
+        entityManager.flush();
+        var history = history(sender, "/api/v1/transactions/" + topUp)
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(history).get("amountPaise").longValue()).isEqualTo(Long.MAX_VALUE);
+
+        UUID transfer = assertCompleted(request("/api/v1/transfers", sender,
+                Map.of("amountPaise", 1, "currency", "INR", "receiverWalletId", recipient.walletId())),
+                "TRANSFER", 1);
+        entityManager.flush();
+        jdbc.execute("SET CONSTRAINTS ALL IMMEDIATE");
+        assertJournal(topUp, "TOP_UP", Long.MAX_VALUE);
+        assertJournal(transfer, "TRANSFER", 1);
+        assertReconciliation(sender, Long.MAX_VALUE - 1);
+        assertReconciliation(recipient, 1);
     }
 
     @Test

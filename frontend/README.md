@@ -23,34 +23,21 @@ npm run preview
 
 ### Browser verification
 
-The browser suite registers real accounts and posts simulated payments. It provisions one admin, briefly introduces a reconciliation discrepancy, and measures history query counts using `pg_stat_statements`. Run it with an empty disposable database reserved for the suite.
-
-From the repository root, start PostgreSQL and Spring Boot:
-
-```sh
-docker run -d --rm --name ledgerflow-step12-verify-db \
-  -e POSTGRES_USER=ledgerflow_qa -e POSTGRES_DB=ledgerflow_browser \
-  -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:17 \
-  -c shared_preload_libraries=pg_stat_statements
-docker exec ledgerflow-step12-verify-db psql -U ledgerflow_qa -d ledgerflow_browser \
-  -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_stat_statements'
-DB_NAME=ledgerflow_browser DB_USER=ledgerflow_qa DB_PASSWORD=unused \
-  JWT_SECRET="$(openssl rand -base64 32)" JWT_TTL=PT20S \
-  REFRESH_COOKIE_SECURE=false LEDGERFLOW_BROWSER_ORIGIN=http://127.0.0.1:15173 \
-  SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:55432/ledgerflow_browser \
-  SERVER_ADDRESS=127.0.0.1 SERVER_PORT=18080 ./mvnw spring-boot:run
-```
-
-From `frontend/` in another terminal, run:
+The browser suite uses real Spring APIs and its own disposable PostgreSQL 17 database.
+Install frontend dependencies and a Chromium browser, then run the harness from the repository root.
 
 ```sh
-npm ci
-npm run build
-npx playwright install chromium
-npm run test:e2e
+npm --prefix frontend ci
+(cd frontend && npx playwright install chromium)
+./mvnw -DskipTests package
+python3 scripts/verify_reliability.py browser
 ```
 
-Set `LEDGERFLOW_E2E_BROWSER_CHANNEL=chrome` when using an installed Google Chrome browser. To verify Secure cookie mode, run Spring with `REFRESH_COOKIE_SECURE=true` and set `LEDGERFLOW_E2E_COOKIE_SECURE=true` for Playwright. The final suite passed 10 Chromium scenarios in that mode on loopback. Playwright starts the built frontend on port 15173. Stop Spring and run `docker stop ledgerflow-step12-verify-db` after verification.
+If Google Chrome is already installed, use
+`python3 scripts/verify_reliability.py browser --browser-channel chrome`.
+The harness starts Spring Boot on a loopback port with a short JWT lifetime and Secure cookies. Playwright starts the built frontend on a separate loopback port. The harness creates a new database with `pg_stat_statements` for the existing query-count checks and cleans up after the run.
+
+Run `npm run test:coverage` from `frontend/` for coverage of modules exercised by the Node tests. Playwright covers real browser flows separately. See the [testing guide](../docs/TESTING.md) for the full verification commands.
 
 ## Design decisions
 

@@ -163,8 +163,16 @@ Final verification measured two SELECTs per history request at both tested page 
 | React + TypeScript | Reusable forms, tables, and dialogs with typed API contracts. Vanilla HTML, CSS, and JavaScript reduce build overhead and require more manual UI and state synchronization. |
 | Redis (conditional) | Cache/rate limiting when needed, not financial truth; avoid until justified versus PostgreSQL-only solution. |
 | Kafka + transactional outbox (conditional) | Reliable async event publication; outbox closes DB/event dual-write gap, consumers still need deduplication; extra complexity over synchronous processing. |
-| JUnit + local PostgreSQL | Spring Boot integration tests use the existing Compose database. Repository tests roll back and auth API tests remove their own fixtures. This exercises PostgreSQL constraints and requires a running local database. Mockito and Testcontainers remain planned. |
+| JUnit + Testcontainers PostgreSQL 17 | Spring Boot tests share one disposable PostgreSQL instance per test JVM. Repository tests roll back and commit-level tests use deliberate fixtures and cleanup. Real PostgreSQL exercises migrations, deferred triggers and database locks. Docker startup adds overhead. |
 | Git/GitHub with CI and cloud planned | Version control, CI and eventual deployment; local correctness first; cloud provider not selected. |
+
+## Testing and reliability
+
+Backend integration tests run with a shared disposable Testcontainers PostgreSQL 17 database. Flyway and Spring receive container connection properties from the test fixture. Browser, load, and recovery runs use separate disposable PostgreSQL instances and the real application on loopback. Each live run ends with a read-only SQL audit of the journal, wallet projections, receipt links, and Flyway history.
+
+JaCoCo measures Java line and branch coverage. Node V8 coverage currently measures `api.ts`, while Playwright verifies Chromium behavior. The Python harness measures synchronized local bursts with no extra runtime dependencies. k6 offers more control over arrival rates and sustained reporting for future capacity testing. See the [testing guide](TESTING.md) for commands, methodology and limitations.
+
+Step 13 passed 73 backend tests, 9 frontend unit tests, and 10 Chromium scenarios. Fresh Flyway V1–V8 initialization and the financial audit passed after both load runs and all three recovery runs. JaCoCo measured 90.55% lines and 73.33% branches. The separate `api.ts` report measured 95.51% lines and 80.95% branches. See the [progress log](PROGRESS.md#step-13--comprehensive-testing-and-reliability-verification--30-november-2026) for the measured bursts and scope limits.
 
 ## Roadmap
 1. Requirements (complete initial baseline).

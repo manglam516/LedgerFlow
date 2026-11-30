@@ -1,5 +1,6 @@
 package com.ledgerflow.auth;
 
+import com.ledgerflow.PostgresIntegrationTest;
 import com.ledgerflow.wallet.WalletService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
@@ -47,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
-class AuthApiTests {
+class AuthApiTests extends PostgresIntegrationTest {
     private static final String PASSWORD = "test-password";
     private final String email = UUID.randomUUID() + "@example.test";
     private final String otherEmail = UUID.randomUUID() + "@example.test";
@@ -328,6 +329,28 @@ class AuthApiTests {
         var access = json.readTree(login.getContentAsString()).get("accessToken").asText();
         mvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void refreshPreservesTheAbsoluteExpiryAndDoesNotRevokeAnIndependentLogin() throws Exception {
+        var original = refreshCookie(loginWithRefreshCookie());
+        var expiresAt = jdbc.queryForObject("""
+                SELECT f.expires_at FROM public.refresh_session_families f
+                JOIN public.users u ON u.id = f.user_id WHERE u.email = ?
+                """, java.time.OffsetDateTime.class, email);
+        var rotated = refreshCookie(refresh(original).andExpect(status().isOk()).andReturn().getResponse());
+        assertThat(jdbc.queryForObject("""
+                SELECT f.expires_at FROM public.refresh_session_families f
+                JOIN public.users u ON u.id = f.user_id WHERE u.email = ?
+                """, java.time.OffsetDateTime.class, email)).isEqualTo(expiresAt);
+
+        var independent = refreshCookie(mvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON).header("X-LedgerFlow-Session", "1")
+                        .content(loginBody(PASSWORD)))
+                .andExpect(status().isOk()).andReturn().getResponse());
+        refresh(original).andExpect(status().isUnauthorized());
+        refresh(rotated).andExpect(status().isUnauthorized());
+        refresh(independent).andExpect(status().isOk());
     }
 
     @Test

@@ -1,9 +1,9 @@
 # LedgerFlow — progress log
-Updated 28 November 2026.
+Updated 30 November 2026.
 
 ## Current status
 - Initial requirements and design are agreed. The backend uses Spring Boot 4.2.0, targets Java 21, and builds with Maven Wrapper 3.10.2. This session used Java 25.0.2 on macOS ARM64.
-- The local PostgreSQL environment, Flyway V1, user entity, and user repository are implemented and verified. Both original reference PDFs are in the repository.
+- PostgreSQL 17 and Flyway migrations V1–V8 are verified on a fresh database. Step 12 also verified the populated V7-to-V8 upgrade. Both original reference PDFs are in the repository.
 - Registration, login, the authenticated user profile, wallet provisioning and reads, internal ledger posting and reconciliation, idempotent simulated top-ups and transfers, wallet concurrency control, wallet transaction history, full administrator reversals, and admin reporting and reconciliation are implemented. The wallet and admin frontend is implemented, including named transaction participants and persistent browser sessions. CI and deployment are pending.
 
 ## Pre-commit database configuration — 27 November 2026
@@ -121,8 +121,60 @@ Updated 28 November 2026.
 - The previous committed build populated a separate V7 database with three users, wallets and transactions, four accounts, six ledger entries, and three idempotency records. The current build applied only V8. Checksums of the existing tables matched before and after. An existing user logged in and rotated a refresh token, and replay of the prior transfer returned the exact original response. The development database and records were outside all runs.
 - Updated the session workflow and frontend setup with browser-origin and cookie settings. Existing access tokens can remain valid until expiry after logout. A committed rotation whose replacement cookie never arrives can require sign-in again. Automated cleanup of expired refresh families, live HTTPS verification, and non-Chromium browser verification remain open.
 
+## Step 13 — Comprehensive testing and reliability verification — 30 November 2026
+
+- Added a shared Testcontainers PostgreSQL 17 fixture and wired all Spring integration suites to its dynamically configured datasource and Flyway connection. Kept the existing tests and added absolute refresh expiry, independent refresh-family isolation, and exact signed BIGINT payment and history cases. Testcontainers exercises the actual PostgreSQL constraints and locks and requires Docker. One disposable container per test JVM keeps Spring context reuse and avoids dependence on the development database.
+- Added JaCoCo to Maven and Node V8 coverage to the frontend scripts. The Node suite also checks byte-exact request replay with the same key and distinguishes retryable service failures from business rejections. Coverage guides review of critical branches. PostgreSQL constraints and browser behavior are verified by dedicated tests.
+- Added `scripts/verify_reliability.py`, updated Playwright configuration and browser database selection, and documented reproduction in [docs/TESTING.md](TESTING.md) and the frontend guide. Each mode owns a fresh PostgreSQL 17 database with generated credentials and loopback endpoints. Python synchronizes short bursts without extra dependencies. k6 would add richer sustained-load controls.
+- `./mvnw clean verify` passed 73 backend tests with zero failures, errors, or skips on disposable PostgreSQL 17.12, with Flyway V1–V8 applied. JaCoCo reported 90.55% lines and 73.33% branches overall. Payment measured 93.8% lines and 100% branches, ledger 81.9% and 62.2%, and idempotency 79.1% and 61.1%. `npm --prefix frontend run typecheck` and `npm --prefix frontend run lint` passed. `npm --prefix frontend run test:coverage` passed all 9 tests and measured 95.51% lines and 80.95% branches in the exercised `api.ts` module.
+- `python3 scripts/verify_reliability.py browser --browser-channel chrome` built the frontend and passed all 10 Chromium scenarios in 38.2 seconds on the final pass. The run exercised exact payment replay after expiration and lost responses, session restoration, concurrent tabs, history, admin demotion, reversal replay and reconciliation. The populated V7-to-V8 migration remains verified by Step 12. The browser audit confirmed fresh V1–V8 and found zero violations across 13 wallets, 26 postings, 52 entries, and 26 completed claims.
+- `python3 scripts/verify_reliability.py recovery` passed three consecutive runs on separate disposable databases. Each verified insufficient-funds rollback, held-lock retries through HTTP 503, same-key recovery, a PostgreSQL-observed deadlock, database outage and pool recovery, and exact replay of both the original and outage-recovered receipt after restarting Spring Boot. In each concurrent reversal race, one key returned 201 and one returned 409. The winning key replayed exactly and owner history showed the original as reversed. Each independent audit found three wallets, six postings, 12 entries and six completed claims, with zero violations.
+- The default run issued 900 measured requests across six workloads at 2, 4, 8 and 16 workers, with five rounds per level. It recorded 75 expected insufficient-funds rejections and zero unexpected failures. The repeat issued 288 requests across all six workloads at 16 workers, with three rounds per scenario, 24 expected rejections, and zero unexpected failures.
+- The default independent audit accounted for 18 wallets, 656 postings, 1,312 journal entries, and 656 completed claims. The repeat accounted for 18 wallets, 214 postings, 428 entries, and 214 claims. Both found zero negative balances, projection drift, unbalanced postings, duplicate keys or reversals, and partial postings or receipts. All successful same-key responses matched their stored bytes.
+- Workload phase wall times were 10.148 s and 2.601 s, including verification between bursts. The per-row duration below is the sum of timed bursts. Post-load snapshots measured JVM CPU at 40.4% with RSS 305,184 KiB and PostgreSQL CPU at 0.21% with 75.88 MiB memory on the default run. The repeat measured JVM CPU at 64.7% with RSS 293,296 KiB and PostgreSQL CPU at 0.09% with 72.59 MiB memory. These snapshots cannot establish peak resource use, and short local bursts do not establish sustained production capacity.
+
+### Default run
+
+| Workload | Workers | Requests | Burst time s | Req/s | p50 ms | p95 ms | p99 ms | Expected rejections | Unexpected failures |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| top-ups | 2 | 10 | 0.0575 | 173.8 | 10.2 | 12.4 | 12.4 | 0 | 0 |
+| transfers | 2 | 10 | 0.1130 | 88.5 | 13.1 | 56.8 | 56.8 | 0 | 0 |
+| shared-recipient | 2 | 10 | 0.0728 | 137.3 | 12.5 | 16.9 | 16.9 | 0 | 0 |
+| competing-debits | 2 | 10 | 0.0597 | 167.6 | 9.6 | 18.5 | 18.5 | 5 | 0 |
+| same-key | 2 | 10 | 0.0671 | 149.0 | 12.4 | 13.9 | 13.9 | 0 | 0 |
+| mixed | 2 | 10 | 0.0566 | 176.8 | 9.0 | 16.6 | 16.6 | 0 | 0 |
+| top-ups | 4 | 20 | 0.0839 | 238.4 | 14.7 | 18.9 | 19.1 | 0 | 0 |
+| transfers | 4 | 20 | 0.0931 | 214.9 | 14.5 | 19.9 | 19.9 | 0 | 0 |
+| shared-recipient | 4 | 20 | 0.0937 | 213.5 | 14.1 | 18.6 | 20.6 | 0 | 0 |
+| competing-debits | 4 | 20 | 0.0771 | 259.6 | 14.2 | 15.8 | 16.3 | 10 | 0 |
+| same-key | 4 | 20 | 0.0704 | 283.9 | 13.0 | 14.0 | 14.3 | 0 | 0 |
+| mixed | 4 | 20 | 0.0558 | 358.7 | 9.2 | 11.9 | 12.4 | 0 | 0 |
+| top-ups | 8 | 40 | 0.0964 | 414.8 | 16.1 | 25.8 | 26.6 | 0 | 0 |
+| transfers | 8 | 40 | 0.1464 | 273.3 | 20.1 | 49.6 | 50.0 | 0 | 0 |
+| shared-recipient | 8 | 40 | 0.1452 | 275.5 | 20.4 | 28.1 | 30.2 | 0 | 0 |
+| competing-debits | 8 | 40 | 0.1151 | 347.5 | 19.2 | 22.9 | 23.8 | 20 | 0 |
+| same-key | 8 | 40 | 0.0793 | 504.2 | 13.7 | 18.1 | 18.6 | 0 | 0 |
+| mixed | 8 | 40 | 0.0872 | 458.8 | 14.1 | 21.6 | 22.4 | 0 | 0 |
+| top-ups | 16 | 80 | 0.1467 | 545.2 | 17.8 | 29.0 | 29.9 | 0 | 0 |
+| transfers | 16 | 80 | 0.1623 | 493.0 | 23.1 | 31.9 | 33.9 | 0 | 0 |
+| shared-recipient | 16 | 80 | 0.2485 | 321.9 | 33.3 | 47.4 | 52.3 | 0 | 0 |
+| competing-debits | 16 | 80 | 0.1947 | 410.8 | 32.3 | 38.1 | 40.1 | 40 | 0 |
+| same-key | 16 | 80 | 0.0982 | 815.0 | 15.3 | 19.8 | 20.3 | 0 | 0 |
+| mixed | 16 | 80 | 0.1567 | 510.7 | 19.5 | 31.2 | 43.4 | 0 | 0 |
+
+### 16-worker repeat
+
+| Workload | Workers | Requests | Burst time s | Req/s | p50 ms | p95 ms | p99 ms | Expected rejections | Unexpected failures |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| top-ups | 16 | 48 | 0.1368 | 351.0 | 32.5 | 45.7 | 46.2 | 0 | 0 |
+| transfers | 16 | 48 | 0.1724 | 278.5 | 36.8 | 78.9 | 79.5 | 0 | 0 |
+| shared-recipient | 16 | 48 | 0.1979 | 242.6 | 44.4 | 63.5 | 68.1 | 0 | 0 |
+| competing-debits | 16 | 48 | 0.1496 | 320.8 | 42.5 | 48.6 | 49.0 | 24 | 0 |
+| same-key | 16 | 48 | 0.0749 | 640.7 | 18.2 | 23.6 | 24.2 | 0 | 0 |
+| mixed | 16 | 48 | 0.0919 | 522.0 | 23.7 | 32.5 | 32.8 | 0 | 0 |
+
 ## Next milestone
-Confirm the next milestone before starting new work.
+Step 14 is security hardening and observability. Confirm scope before starting.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

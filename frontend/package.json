@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test test/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

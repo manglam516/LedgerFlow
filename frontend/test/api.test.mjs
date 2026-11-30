@@ -55,3 +55,24 @@ test('provides actionable messages for transport and business failures', () => {
     status: 422, data: { detail: 'Insufficient funds' },
   })), 'Insufficient funds')
 })
+
+test('keeps a serialized retry payload and idempotency key unchanged', async () => {
+  const body = '{"amountPaise":9223372036854775807,"currency":"INR"}'
+  await api.post('/top-ups', body, {
+    headers: { 'Idempotency-Key': 'retry-payment' },
+    adapter: async config => {
+      assert.equal(config.data, body)
+      assert.equal(config.headers.get('Idempotency-Key'), 'retry-payment')
+      return { config, status: 201, statusText: 'Created', headers: {}, data: '' }
+    },
+  })
+})
+
+test('keeps retryable service failures distinct from business rejections', () => {
+  const error = status => new AxiosError('failed', undefined, undefined, undefined, {
+    status, data: { detail: 'Internal diagnostic' },
+  })
+  assert.match(errorMessage(error(503)), /busy.*try again/)
+  assert.match(errorMessage(error(500)), /could not complete/)
+  assert.equal(errorMessage(error(422)), 'Internal diagnostic')
+})

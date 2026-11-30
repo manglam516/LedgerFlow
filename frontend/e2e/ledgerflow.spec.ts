@@ -37,8 +37,10 @@ async function login(page: Page, user: ReturnType<typeof account>) {
 }
 
 function database(sql: string) {
+  const container = process.env.LEDGERFLOW_E2E_DB_CONTAINER
+  if (!container) throw new Error('Missing disposable browser database')
   return execFileSync('docker', [
-    'exec', process.env.LEDGERFLOW_E2E_DB_CONTAINER ?? 'ledgerflow-step12-verify-db', 'psql', '-U', 'ledgerflow_qa', '-d', 'ledgerflow_browser',
+    'exec', container, 'psql', '-U', 'ledgerflow_qa', '-d', 'ledgerflow_browser',
     '-v', 'ON_ERROR_STOP=1', '-At', '-c', sql,
   ], { encoding: 'utf8' }).trim()
 }
