@@ -173,8 +173,41 @@ Updated 30 November 2026.
 | same-key | 16 | 48 | 0.0749 | 640.7 | 18.2 | 23.6 | 24.2 | 0 | 0 |
 | mixed | 16 | 48 | 0.0919 | 522.0 | 23.7 | 32.5 | 32.8 | 0 | 0 |
 
+## Step 14 — Security hardening and observability — 30 November 2026
+
+- Tightened access-token timestamp and lifetime validation and made Bearer authentication failures generic in `SecurityConfig.java`. Kept HS256, current admin-role checks, scoped transaction reads, exact-origin CORS and the refresh CSRF header. BCrypt strength is configurable with a higher production default. Added bounded expired-family cleanup using the existing Flyway V8 tables and indexes. Existing BCrypt hashes keep their original cost.
+- Added `RequestLimits.java` with bounded instance-local rate windows, peer-address buckets for anonymous auth and JWT-subject buckets for payment and reconciliation. Forwarding headers are ignored. HTTP 429 includes Retry-After, runs before payment processing and leaves any pending browser retry intact. Added request header and JSON body bounds, API security headers, fallback error settings, and a CSP for the built Vite frontend preview.
+- Added development and production properties, `ProductionSecurity.java`, and the [security guide](SECURITY.md). Production requires an HTTPS origin, Secure cookies, a random signing key, PostgreSQL certificate verification, Flyway and Hibernate validation. It supports a loopback listener behind a TLS edge or native TLS. Database pool settings remain external. Actuator and Micrometer expose status-only probes and a dedicated-token Prometheus route. Added bounded-label throttle and cleanup metrics and a scheduled reconciliation discrepancy summary.
+- `./mvnw clean verify` passed 80 tests with zero failures, errors or skips against disposable PostgreSQL 17 with Flyway V1–V8. New cases covered limiter expiry and capacity, spoofed forwarding headers, request size and secure response headers, authorization of metrics and probes, financial claim isolation, invalid production settings and expired refresh cleanup. A separate live chunked body over 8 KiB returned 413 and created no user.
+- Frontend ESLint and all 9 Node tests passed. The isolated Chromium command type-checked and built the frontend and passed all 10 browser scenarios. Live recovery passed the existing deadlock, timeout, database outage, restart and concurrent reversal checks. The default load regression completed 900 requests with 75 expected rejections and zero unexpected failures. Independent SQL audits for browser, recovery and load found no financial violations and confirmed fresh V1–V8.
+- Production certificate provisioning, HTTPS proxy headers, private scrape networking and distributed rate enforcement remain deployment work. Test and workload commands used disposable databases.
+
+### Step 14 final verification
+
+- Added ECS JSON request correlation and restricted security and admin audit records. Scheduled reconciliation logs summary counts and keeps wallet-specific details behind the admin API. Added after-commit payment counters, idempotency replay and conflict counters, and reconciliation metrics for scheduled and on-demand reads.
+- Added the optional Prometheus and Grafana Compose stack, credential mounts, provisioned datasource and dashboard, and a disposable verification script. The [monitoring guide](MONITORING.md) covers startup and shutdown, metric definitions, logging, and advisory scans.
+- Maven `clean verify` passed 82 tests with zero failures, errors, or skips on fresh disposable PostgreSQL 17.12 with V1–V8 applied. Added concurrent bucket-capacity and JWT signing and lifetime checks. The frontend browser regression targets the wallet balance region so simultaneous loading of transaction history cannot make the selector ambiguous.
+- The final Chromium run passed all 10 scenarios in 38.8 s, with clean independent SQL audit results across 26 browser postings. TypeScript, ESLint, the production build and all nine Node tests passed. JaCoCo measured 91.54% lines and 73.09% branches. Node coverage for the exercised `api.ts` module was 95.56% lines and 79.55% branches.
+- The recovery run passed held-lock timeout, a real PostgreSQL deadlock with retry, database outage and pool recovery, application restart, exact receipt replay and a concurrent reversal. Its independent SQL audit found zero violations across six postings.
+- The final live monitoring smoke verified an authorized Prometheus scrape, denied missing and wrong scrape credentials, and checked the Actuator route allowlist. Liveness stayed up during PostgreSQL downtime while readiness returned 503 and recovered to 200. The provisioned nine-panel Grafana dashboard rendered actual series in Chromium. The scrape and Grafana datasource agreed with exact fixture counts for HTTP, payment commits by type, replays, conflicts, reconciliation and throttling. JVM heap and Hikari gauges returned values. Concurrent submissions of the same payment key gave two byte-identical 201 responses and six 429 responses, then replay recovered using the original bytes and key. The independent audit found four postings and zero violations. Structured login and admin audit logs matched server-generated request IDs, and the sampled logs and metric labels passed credential and identifier checks.
+- The OSV API returned zero matches for 166 resolved Maven coordinates including test scope. npm audit returned zero advisories for the lockfile inventory of 283 dependencies. These scans reflect the advisory sources and versions checked. They do not cover Maven build-plugin dependencies, the JDK, operating system or monitoring images.
+- The final default load reproduced the Step 13 workload, including 900 requests at up to 16 workers, 75 expected insufficient-funds rejections, and zero unexpected failures. The independent audit confirmed 18 wallets, 656 postings, 1,312 entries, and 656 claims with zero negative balances, projection drift, unbalanced entries, duplicate effects or partial records. Workload wall time including between-burst checks was 10.769 s versus 10.148 s in Step 13. The post-run snapshot showed JVM CPU at 86.7% and RSS at 290,176 KiB, and PostgreSQL CPU at 0.12% with 75.71 MiB of memory.
+
+Each row uses 16 workers, five rounds and 80 requests. Step 13 and Step 14 use the same workload and timing method. Local scheduling, JVM warm-up and database contention can shift results. These observations do not establish sustained capacity or isolate the cost of any one code change.
+
+| Workload | Req/s, Step 13 / 14 | Step 14 p50 ms | Step 14 p95 ms | p99 ms, Step 13 / 14 | Step 14 burst s | Expected / unexpected |
+|---|---:|---:|---:|---:|---:|---:|
+| top-ups | 545.2 / 494.5 | 23.1 | 34.7 | 29.9 / 35.9 | 0.1618 | 0 / 0 |
+| transfers | 493.0 / 429.6 | 26.9 | 36.6 | 33.9 / 39.9 | 0.1862 | 0 / 0 |
+| shared-recipient | 321.9 / 298.7 | 36.7 | 52.6 | 52.3 / 58.8 | 0.2678 | 0 / 0 |
+| competing-debits | 410.8 / 371.2 | 34.0 | 56.0 | 40.1 / 58.1 | 0.2155 | 40 / 0 |
+| same-key | 815.0 / 697.1 | 16.3 | 32.6 | 20.3 / 34.0 | 0.1148 | 0 / 0 |
+| mixed | 510.7 / 479.8 | 22.7 | 31.8 | 43.4 / 33.9 | 0.1667 | 0 / 0 |
+
+Live certificate provisioning, deployment-edge headers and private scrape networking remain deferred to Step 16. Instance-local rate limits, production audit storage and image vulnerability review remain operational limitations.
+
 ## Next milestone
-Step 14 is security hardening and observability. Confirm scope before starting.
+Step 15 is Docker and CI/CD. Confirm scope before starting.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

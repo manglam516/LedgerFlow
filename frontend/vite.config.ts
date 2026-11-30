@@ -10,5 +10,11 @@ export default defineConfig(({ mode }) => {
       changeOrigin: true,
     },
   }
-  return { plugins: [react(), tailwindcss()], server: { proxy }, preview: { proxy } }
+  const headers = {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  }
+  return { plugins: [react(), tailwindcss()], server: { proxy }, preview: { proxy, headers } }
 })

@@ -27,7 +27,12 @@ class SessionCookiePolicy {
 
     SessionCookiePolicy(@Value("${ledgerflow.auth.browser-origin}") String origin,
                         @Value("${ledgerflow.auth.cookie-secure}") boolean secure) {
-        URI uri = URI.create(origin);
+        URI uri;
+        try {
+            uri = URI.create(origin);
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Invalid browser origin");
+        }
         boolean loopback = List.of("localhost", "127.0.0.1", "[::1]").contains(uri.getHost() == null ? "" : uri.getHost());
         if (uri.getHost() == null || uri.getUserInfo() != null || !uri.getRawPath().isEmpty()
                 || uri.getRawQuery() != null || uri.getRawFragment() != null
@@ -73,6 +78,7 @@ class SessionCookiePolicy {
         config.setAllowedOrigins(List.of(origin));
         config.setAllowCredentials(true);
         config.setAllowedMethods(List.of("POST"));
+        config.setExposedHeaders(List.of(HttpHeaders.RETRY_AFTER));
         config.setAllowedHeaders(List.of("Content-Type", SESSION_HEADER));
         var source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration(AUTH_PATH + "/**", config);

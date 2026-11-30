@@ -1,6 +1,10 @@
 package com.ledgerflow.idempotency;
 
+import com.ledgerflow.ledger.TransactionType;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -20,14 +24,16 @@ public class IdempotencyService {
 
     private final IdempotencyRepository records;
     private final JdbcClient jdbc;
+    private final MeterRegistry meters;
 
-    IdempotencyService(IdempotencyRepository records, JdbcClient jdbc) {
+    IdempotencyService(IdempotencyRepository records, JdbcClient jdbc, MeterRegistry meters) {
         this.records = records;
         this.jdbc = jdbc;
+        this.meters = meters;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public IdempotentResponse execute(UUID userId, String key, String requestHash,
+    public IdempotentResponse execute(UUID userId, String key, String requestHash, TransactionType type,
                                       Supplier<IdempotentResponse> action) {
         if (!KEY_FORMAT.matcher(key).matches()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -41,12 +47,20 @@ public class IdempotencyService {
         if (acquired) {
             IdempotentResponse response = action.get();
             record.complete(response);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    meters.counter("ledgerflow.payment.committed", "type", type.name()).increment();
+                }
+            });
             return response;
         }
         if (!record.requestHash().equals(requestHash)) {
+            meters.counter("ledgerflow.idempotency.requests", "outcome", "conflict").increment();
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Idempotency-Key has already been used for a different request");
         }
+        meters.counter("ledgerflow.idempotency.requests", "outcome", "replay").increment();
         return record.response();
     }
 

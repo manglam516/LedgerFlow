@@ -39,7 +39,7 @@ class PaymentService {
     IdempotentResponse topUp(UUID userId, String key, TopUpRequest request) {
         long amountPaise = request.amountPaise();
         String hash = PaymentFingerprint.of(TransactionType.TOP_UP, amountPaise, request.currency(), null);
-        return retry.execute(() -> idempotency.execute(userId, key, hash, () -> {
+        return retry.execute(() -> idempotency.execute(userId, key, hash, TransactionType.TOP_UP, () -> {
             UUID walletId = wallets.walletIdForUser(userId);
             return post(TransactionType.TOP_UP, accounts.clearingAccountId(),
                     accounts.walletAccountId(walletId), amountPaise);
@@ -50,7 +50,7 @@ class PaymentService {
         long amountPaise = request.amountPaise();
         UUID receiverWalletId = request.receiverWalletId();
         String hash = PaymentFingerprint.of(TransactionType.TRANSFER, amountPaise, request.currency(), receiverWalletId);
-        return retry.execute(() -> idempotency.execute(userId, key, hash,
+        return retry.execute(() -> idempotency.execute(userId, key, hash, TransactionType.TRANSFER,
                 () -> transfer(userId, receiverWalletId, amountPaise)));
     }
 
@@ -59,7 +59,7 @@ class PaymentService {
         if (!users.existsByIdAndRole(adminId, Role.ADMIN)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Administrator role is required");
         }
-        return retry.execute(() -> idempotency.execute(adminId, key, PaymentFingerprint.reversal(originalId), () -> {
+        return retry.execute(() -> idempotency.execute(adminId, key, PaymentFingerprint.reversal(originalId), TransactionType.REVERSAL, () -> {
             LedgerService.Reversal reversal = ledger.reverse(originalId);
             return response(PaymentResponse.reversed(reversal.id(), originalId, reversal.amountPaise()));
         }));

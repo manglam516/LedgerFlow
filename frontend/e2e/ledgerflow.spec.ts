@@ -275,14 +275,15 @@ test('shows a loading state and recovers a wallet read after an interrupted requ
   }, { times: 1 })
   await page.goto('/login')
   await login(page, user)
+  const walletBalance = page.getByRole('region', { name: 'Wallet balance' })
   try {
-    await expect(page.getByRole('status').filter({ hasText: 'Loading' })).toBeVisible()
+    await expect(walletBalance.getByRole('status')).toHaveText('Loading…')
   } finally {
     release()
   }
-  await expect(page.getByRole('alert')).toContainText('Check your connection')
-  await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByText('₹0.00', { exact: true })).toBeVisible()
+  await expect(walletBalance.getByRole('alert')).toContainText('Check your connection')
+  await walletBalance.getByRole('button', { name: 'Try again' }).click()
+  await expect(walletBalance.getByText('₹0.00', { exact: true })).toBeVisible()
 })
 
 test('blocks duplicate confirmation and replays an exact top-up after a dropped response and reload on mobile', async ({ page, request }) => {

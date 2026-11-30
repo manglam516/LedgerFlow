@@ -51,6 +51,7 @@ export function errorMessage(error: unknown) {
   if (!axios.isAxiosError(error)) return error instanceof Error ? error.message : 'Something went wrong.'
   if (!error.response) return 'Could not reach LedgerFlow. Check your connection and try again.'
   const { status, data } = error.response
+  if (status === 429) return 'Too many requests. Wait before trying again.'
   if (status === 503) return 'LedgerFlow is busy. Please try again shortly.'
   if (status >= 500) return 'LedgerFlow could not complete the request. Please try again.'
   if (typeof data?.detail === 'string') return data.detail

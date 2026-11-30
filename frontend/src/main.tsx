@@ -144,21 +144,23 @@ function Dashboard() {
   const [clipboard, setClipboard] = useState('')
   return <>
     <Heading title="Wallet overview">Welcome, {user?.name}.</Heading>
-    <Result source={wallet}>{data => <section className="balance panel">
-      <div className="balance-main"><span>Available balance</span><strong>{money(data.balancePaise)}</strong><small>{data.currency} · Updated {dateTime(data.updatedAt)}</small></div>
-      <div className="actions">
-        <Link className="button primary" to="/top-up">Add funds</Link>
-        <Link className="button" to="/transfer">Transfer</Link>
-      </div>
-      <div className="wallet-id">
-        <span>Wallet ID <span className="mono">{data.id}</span></span>
-        <button onClick={async () => {
-          try { await navigator.clipboard.writeText(data.id); setClipboard('Wallet ID copied.') }
-          catch { setClipboard('Select the wallet ID to copy it.') }
-        }}>Copy ID</button>
-        {clipboard && <small role="status">{clipboard}</small>}
-      </div>
-    </section>}</Result>
+    <section aria-label="Wallet balance">
+      <Result source={wallet}>{data => <div className="balance panel">
+        <div className="balance-main"><span>Available balance</span><strong>{money(data.balancePaise)}</strong><small>{data.currency} · Updated {dateTime(data.updatedAt)}</small></div>
+        <div className="actions">
+          <Link className="button primary" to="/top-up">Add funds</Link>
+          <Link className="button" to="/transfer">Transfer</Link>
+        </div>
+        <div className="wallet-id">
+          <span>Wallet ID <span className="mono">{data.id}</span></span>
+          <button onClick={async () => {
+            try { await navigator.clipboard.writeText(data.id); setClipboard('Wallet ID copied.') }
+            catch { setClipboard('Select the wallet ID to copy it.') }
+          }}>Copy ID</button>
+          {clipboard && <small role="status">{clipboard}</small>}
+        </div>
+      </div>}</Result>
+    </section>
     <section className="panel table-panel">
       <div className="section-head table-heading"><h2>Recent transactions</h2><Link to="/transactions">View history</Link></div>
       <Result source={transactions}>{data => <TransactionTable items={data.items} walletId={wallet.query.state === 'ready' ? wallet.query.data.id : undefined} />}</Result>

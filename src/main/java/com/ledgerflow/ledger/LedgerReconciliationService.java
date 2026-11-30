@@ -1,5 +1,6 @@
 package com.ledgerflow.ledger;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,8 +27,11 @@ public class LedgerReconciliationService {
 
     private final JdbcClient jdbc;
 
-    LedgerReconciliationService(JdbcClient jdbc) {
+    private final MeterRegistry meters;
+
+    LedgerReconciliationService(JdbcClient jdbc, MeterRegistry meters) {
         this.jdbc = jdbc;
+        this.meters = meters;
     }
 
     public Optional<WalletReconciliation> reconcileWallet(UUID walletId) {
@@ -73,6 +77,7 @@ public class LedgerReconciliationService {
         ReportRow totals = rows.getFirst();
         var discrepancies = rows.stream().map(ReportRow::discrepancy)
                 .filter(java.util.Objects::nonNull).toList();
+        meters.summary("ledgerflow.reconciliation.discrepancies").record(totals.discrepancyCount());
         return new ReconciliationReport(totals.checkedAt(), totals.walletsChecked(), totals.discrepancyCount(),
                 page, size, offset + size < totals.discrepancyCount(), discrepancies);
     }

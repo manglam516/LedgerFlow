@@ -1,0 +1,294 @@
+{
+  "uid": "ledgerflow-overview",
+  "title": "LedgerFlow overview",
+  "schemaVersion": 39,
+  "tags": [
+    "ledgerflow"
+  ],
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scrape status",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "up{job=\"ledgerflow\"}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP requests per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum(rate(http_server_requests_seconds_count[1m]))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "JVM heap used",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Database connections",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum by (pool) (hikaricp_connections_active)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Committed payments",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum by (type) (ledgerflow_payment_committed_total)"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Idempotency replays and conflicts",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum by (outcome) (ledgerflow_idempotency_requests_total)"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Reconciliation runs",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "ledgerflow_reconciliation_discrepancies_count"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Reconciliation discrepancies observed",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "ledgerflow_reconciliation_discrepancies_sum"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Throttled requests",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ledgerflow-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "ledgerflow-prometheus"
+          },
+          "expr": "sum by (scope) (ledgerflow_security_rate_limited_total)"
+        }
+      ]
+    }
+  ]
+}

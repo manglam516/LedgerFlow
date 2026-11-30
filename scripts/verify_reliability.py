@@ -100,7 +100,7 @@ class Stack:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ).returncode == 0, "Disposable PostgreSQL failed to start")
 
-    def start_app(self, browser=False):
+    def start_app(self, browser=False, app_settings=None):
         env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
                "SPRING_DATASOURCE_URL": f"jdbc:postgresql://127.0.0.1:{self.database_port}/{DB_NAME}",
                "SPRING_DATASOURCE_USERNAME": DB_USER, "SPRING_DATASOURCE_PASSWORD": self.password,
@@ -109,6 +109,8 @@ class Stack:
                "SPRING_JPA_SHOW_SQL": "false", "JWT_SECRET": self.signing_key,
                "JWT_TTL": "PT20S" if browser else "PT15M",
                "LEDGERFLOW_BROWSER_ORIGIN": f"http://127.0.0.1:{self.browser_port}"}
+        if app_settings:
+            env.update(app_settings)
         with (ROOT / "target/reliability-app.log").open("ab") as log:
             self.app = subprocess.Popen(["java", "-jar", str(JAR)], cwd=ROOT,
                                         env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -183,7 +185,7 @@ class Stack:
 
 
 @contextmanager
-def isolated_stack(browser=False):
+def isolated_stack(browser=False, app_settings=None):
     require(JAR.is_file(), "Build the executable JAR with ./mvnw -DskipTests package")
     stack = Stack()
     try:
@@ -195,7 +197,7 @@ def isolated_stack(browser=False):
         )
         stack.wait_db()
         stack.db("CREATE EXTENSION pg_stat_statements")
-        stack.start_app(browser)
+        stack.start_app(browser, app_settings)
         yield stack
     finally:
         stack.stop_app()

@@ -1,0 +1,24 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - "${PROMETHEUS_CONFIG:-./prometheus.yml}:/etc/prometheus/prometheus.yml:ro"
+      - "${METRICS_TOKEN_FILE:?Set METRICS_TOKEN_FILE}:/run/ledgerflow/metrics-token:ro"
+
+  grafana:
+    image: grafana/grafana:13.3@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/ledgerflow/grafana-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - "./provisioning:/etc/grafana/provisioning:ro"
+      - "./dashboards:/var/lib/grafana/dashboards:ro"
+      - "${GRAFANA_PASSWORD_FILE:?Set GRAFANA_PASSWORD_FILE}:/run/ledgerflow/grafana-password:ro"
