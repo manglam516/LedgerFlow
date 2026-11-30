@@ -1,6 +1,6 @@
 # LedgerFlow frontend
 
-LedgerFlow uses simulated INR funds. Start the Spring Boot backend and PostgreSQL using the repository's [local setup notes](../docs/PROGRESS.md#local-shutdownresume), then start Vite from this directory:
+LedgerFlow uses simulated INR funds. Start the Spring Boot backend and PostgreSQL using the repository's [local setup notes](../docs/SESSION_WORKFLOW.md#2-start-the-development-environment), then start Vite from this directory:
 
 ```sh
 npm ci

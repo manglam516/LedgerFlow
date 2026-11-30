@@ -225,8 +225,27 @@ Live certificate provisioning, deployment-edge headers and private scrape networ
 - Maven OSV returned zero matches across 166 resolved coordinates. npm audit returned zero advisories. Trivy repeated the OS and application-JAR scans and returned zero findings on the local images. The previously flagged zlib and libexpat versions remain patched. These results cover the scanner sources and artifacts checked.
 - The release workflow requires AMD64, checks archive integrity on the publishing runner, and compares each pushed manifest config digest with the config hash extracted from the archive it tested and scanned. It records registry digests in the publish job summary. Dependence on GitHub-hosted runners, advisory feeds, and GHCR credentials remains an operational constraint.
 
-## Next milestone
-Step 16 is cloud deployment. Confirm scope before starting.
+### Step 15 hosted verification
+
+The [verified main run](https://github.com/manglam516/LedgerFlow/actions/runs/46440773837) passed backend, frontend and image checks and published both Linux AMD64 images after verification. The publishing job verified both manifest configs against the tested archives. The [README](../README.md#verification-and-delivery) records the commit tag and registry manifest digests.
+
+## Step 17 — Final documentation and repository polish — 30 November 2026
+
+- Added the root README, architecture and engineering decisions, REST reference, and interview guide. Repointed frontend setup to the session workflow. The guides describe the locally runnable application, tested image delivery, and deployment items that remain deferred.
+- Captured the UI and provisioned Grafana with Chromium through the isolated Compose stack using generated credentials and dummy profiles. Captured ten compressed JPEGs. The smoke check verified the private scrape, graceful shutdown and exact receipt replay after backend restart. The independent audit confirmed Flyway V1–V8, four wallets, six postings, twelve entries, six claims, and zero invariant violations. The development database was outside the run.
+- Reviewed tracked repository paths and ignore rules. Local environment files, dependency trees, build outputs and browser reports remain ignored. Existing untracked historical PDFs remain local and intact. Checked Markdown links, anchors, JSON examples, screenshot assets, and whitespace. The earlier Step 15 run is retained as the baseline for performance and image advisory results.
+
+### Final local verification
+
+- Started a fresh Compose project using a temporary copy of `.env.stack.example`, generated runtime credentials, the documented `up -d --build --wait` command, and a disposable PostgreSQL bind directory. Both images built and the frontend returned its SPA from Nginx. Compose shutdown removed both application containers and PostgreSQL.
+- Temurin Java 21 `./mvnw -B -ntp clean verify` passed 82 Testcontainers tests with zero failures, errors, or skips. All nine Node tests passed, along with TypeScript, ESLint, the Vite production build, and Actionlint 1.7.12.
+- `TMPDIR=/private/tmp python3 -B scripts/verify_containers.py --monitoring --persistent-db --browser-channel chrome` passed all ten Chromium scenarios through Nginx in 40.6 seconds. The check verified browser session restoration, wallet payments and participant names, admin authorization, reversals and reconciliation, private ports and a credentialed monitoring scrape. PostgreSQL container replacement preserved committed data, Spring completed graceful shutdown, and restart replay returned the exact original receipt.
+- The independent SQL audit confirmed Flyway V1–V8 and zero invariant violations across 14 wallets, 27 postings, 54 entries and 27 completed claims. Both Compose checks used isolated projects, and the development database remained untouched. Runtime code, dependencies, and image build inputs were unchanged. The documented load and vulnerability figures are the previously verified Step 15 and Step 14 results.
+- The GitHub Actions run for the completion commit records hosted checks and exact image publication. The annotated `v1.0.0` release tag is created only after hosted verification succeeds.
+
+## Completion scope
+
+LedgerFlow is complete for local operation and tested container delivery. Public cloud deployment and live production TLS verification are deferred.
 
 ## Local shutdown/resume
 Stop foreground Spring Boot with Ctrl+C, then `docker compose stop`, quit Docker Desktop if desired. Resume Docker Desktop and run `docker compose up -d`. Export the database variables and JWT_SECRET before running `./mvnw spring-boot:run`. Never use `docker compose down -v` unless explicitly authorized to delete data.

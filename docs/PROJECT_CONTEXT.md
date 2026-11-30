@@ -1,8 +1,8 @@
 # LedgerFlow — project context
-Updated 28 November 2026. See `docs/PROGRESS.md` for implementation and verification status.
+Updated 30 November 2026. See the [README](../README.md) for current scope and setup, the [architecture guide](ARCHITECTURE.md) for implemented flows, and the [progress log](PROGRESS.md) for verification history.
 
 ## Goal and scope
-An idempotent digital wallet/payments ledger portfolio project for SDE-1 interviews, especially payments engineering. Demonstrate duplicate-request safety, concurrent transfers, atomicity, auditability and recovery from partial failures. Simulated funds only; no real banking integration. One wallet per user, INR, self-service simulated top-ups. Admin can monitor users/wallets/transactions; no implicit permission to alter financial records. Build the core locally first; deployment is a later milestone, not a resume claim. Introduce frontend early once initial APIs exist.
+An idempotent digital wallet/payments ledger portfolio project for SDE-1 interviews, especially payments engineering. Demonstrate duplicate-request safety, concurrent transfers, atomicity, auditability and recovery from partial failures. Simulated funds only; no real banking integration. One wallet per user, INR, self-service simulated top-ups. Admin can monitor users/wallets/transactions; no implicit permission to alter financial records. The application is implemented, tested, containerized and locally runnable. Cloud deployment is explicitly deferred.
 
 ## Requirements
 - Register/login, profile, automatically provision one wallet per user, view own wallet and transaction history.
@@ -137,7 +137,7 @@ The frontend uses ESLint with TypeScript and React Hooks rules, Node's test runn
 
 Transaction details show the current display names, joined through each ledger account's wallet and user. The history and admin projections still use a single SQL statement. Copying names into each posting would preserve a historical name snapshot and add redundant personal data to immutable records. With joins, renaming a profile changes the display in historical transactions. System clearing has no person or wallet ID. A reversal displays participants in the order of its own debit and credit.
 
-Access JWTs authorize existing bearer-only API routes for at most 15 minutes. V8 adds refresh families with an absolute expiry (seven days by default) and token rows containing SHA-256 digests of 256-bit random opaque credentials. The credentials' entropy makes fast hashing appropriate. JWT refresh tokens could carry metadata, but enforcing revocation and reuse detection would still require server-side state. A family row lock serializes changes. Rotation consumes the old credential and inserts its successor in one transaction. Presenting a consumed credential revokes the family, including the successor. Consumed hashes must remain until family expiry for detection. Automated cleanup of expired families is pending.
+Access JWTs authorize existing bearer-only API routes for at most 15 minutes. V8 adds refresh families with an absolute expiry (seven days by default) and token rows containing SHA-256 digests of 256-bit random opaque credentials. The credentials' entropy makes fast hashing appropriate. JWT refresh tokens could carry metadata, but enforcing revocation and reuse detection would still require server-side state. A family row lock serializes changes. Rotation consumes the old credential and inserts its successor in one transaction. Presenting a consumed credential revokes the family, including the successor. Consumed hashes must remain until family expiry for detection. Step 14 added automated cleanup of expired families.
 
 `POST /api/v1/auth/login` and `/refresh` return the access JWT and current public profile. A host-only, HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` carries the refresh credential. Secure is enabled by default and can be disabled for local loopback HTTP. Login, refresh and logout require `X-LedgerFlow-Session: 1`. An Origin, when present, must match `LEDGERFLOW_BROWSER_ORIGIN`. Credentialed CORS permits the configured origin and required headers for auth POST requests. The cookie keeps the credential out of script-readable storage. XSS can still act through the application or read the active access token, so HttpOnly and CSRF controls address different threats.
 
@@ -164,7 +164,7 @@ Final verification measured two SELECTs per history request at both tested page 
 | Redis (conditional) | Cache/rate limiting when needed, not financial truth; avoid until justified versus PostgreSQL-only solution. |
 | Kafka + transactional outbox (conditional) | Reliable async event publication; outbox closes DB/event dual-write gap, consumers still need deduplication; extra complexity over synchronous processing. |
 | JUnit + Testcontainers PostgreSQL 17 | Spring Boot tests share one disposable PostgreSQL instance per test JVM. Repository tests roll back and commit-level tests use deliberate fixtures and cleanup. Real PostgreSQL exercises migrations, deferred triggers and database locks. Docker startup adds overhead. |
-| Git/GitHub with CI and cloud planned | Version control, CI and eventual deployment; local correctness first; cloud provider not selected. |
+| GitHub Actions and GHCR | Verify changes and publish tested images. Cloud deployment is deferred. |
 
 ## Testing and reliability
 
@@ -182,14 +182,8 @@ The development and production profiles share the existing authorization, idempo
 
 Separate multi-stage images serve Spring Boot on Java 21 and the React build through unprivileged Nginx. Browser requests remain same-origin. A separate Compose project keeps the backend and PostgreSQL off host ports and retains its own volume. GitHub Actions tests and scans Linux AMD64 images, transfers checksummed archives, and publishes commit-versioned packages after successful checks on `main`. The publishing job checks each registry manifest against its tested image config. See the [container guide](CONTAINERS.md) for the local and release workflows.
 
-## Roadmap
-1. Requirements (complete initial baseline).
-2. System design (initial draft complete; refine as needed).
-3. Backend: setup, user persistence, registration, authentication, wallet provisioning and reads, the internal ledger foundation, idempotent top-up and transfer APIs, wallet concurrency control, transaction history, full reversals, admin reporting, and reconciliation are complete.
-4. Advanced backend: partial refunds and operational reconciliation improvements. Defer Redis until measured caching or rate-limiting demand, Kafka until a concrete event-streaming need, and the transactional outbox until there is a reliability requirement for publishing committed database changes.
-5. Frontend: wallet flows and admin operations implemented and verified locally.
-6. Testing: incremental throughout; final integration/concurrency/failure checks.
-7. Deployment: optional later cloud/CI work; no deployment claim until verified.
-8. Documentation/interview prep: ongoing, final README and decision summaries.
+## Completion scope
 
-Existing human-readable reference documents: `docs/LedgerFlow_Engineering_Blueprint.pdf` and `docs/LedgerFlow_Technology_Guide.pdf`. This Markdown context is derived from the established conversation and initial design; reconcile actual files and evolving decisions with the user.
+LedgerFlow is complete against the local application scope. The wallet, ledger, admin workflows, frontend, reliability checks, security controls, observability, containers, and CI/CD are implemented. Public cloud deployment and live production TLS verification are deferred. The [progress log](PROGRESS.md) records verification evidence and scope limits.
+
+See the [architecture and decisions](ARCHITECTURE.md), [API reference](API.md), and [interview guide](INTERVIEW_GUIDE.md).
